@@ -48,6 +48,12 @@ main{max-width:720px;margin:0 auto;padding:12px}
 .stages{display:grid;grid-template-columns:auto 1fr auto;gap:4px 10px;align-items:center;margin-top:10px;font-size:13px}
 .stages .bar{margin:0}
 .stages .n{color:var(--mute);font-variant-numeric:tabular-nums;text-align:right}
+details.grp{margin:10px 0}
+details.grp>summary{cursor:pointer;font-weight:700;color:var(--steel);padding:8px 2px;list-style:none}
+details.grp>summary::before{content:'▸ ';}
+details.grp[open]>summary::before{content:'▾ ';}
+.hits .item{padding:10px 12px}
+.big-now{font-size:15px;margin-top:8px}
 .more{flex:none;width:40px;height:36px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:20px;font-weight:900;line-height:1;cursor:pointer;color:var(--steel)}
 .seg{display:flex;background:var(--soft);border-radius:10px;padding:3px;margin-bottom:10px}
 .seg button{flex:1;border:0;background:transparent;border-radius:8px;padding:8px;font-weight:700;font-size:15px;cursor:pointer;color:var(--steel)}
@@ -137,7 +143,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      過了 doneDay 那天 → 清單打開時自動 status:'closed'（隱藏）
      已自動結束的任務 → 發布者或 Hub 管理員打開清單時，跳窗詢問是否先下載人員統計，再刪除（可選「先保留」，當天不再問）
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-11-30-2';
+const SEED_VERSION = '2026-11-30-3';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -235,6 +241,13 @@ function demoApi(){
         items:[...s].map((nm, k2) => ({k:k2, name:nm, sku:'SKU-' + names.indexOf(nm), qty: R() < .8 ? 1 : 2}))}; })});
   const task = {id:'demo', name:'測試任務 1125', project:'測試專案', wh:'汐止倉', ships:['7-11','全家'], createdBy:'me@test', assignees:['me@test'], members:['me@test'], assigneeNames:{'me@test':'測試員'}, status:'open', createdAt:Date.now(), rounds:2, orders:73};
   const rounds = [mkRound(1, 50, 31, '7-11'), mkRound(2, 23, 81, '全家')];
+  // ?demo=1&big=1：再加一個 14 波的大型專案，測試大型專案頁
+  const bigDemo = new URLSearchParams(location.search).has('big');
+  const bigTask = {id:'demobig', name:'好玩國際 12 月專案', project:'好玩國際', wh:'汐止倉', ships:['宅配'], createdBy:'boss@test', assignees:[], members:[], status:'open', createdAt:Date.now() - 3600e3, rounds:14, orders:700, big:true};
+  const bigRounds = Array.from({length:14}, (_, i) => mkRound(i + 1, 50, 1 + i * 50, '宅配'));
+  const mark = (r, f, frac) => { r.orders.slice(0, Math.round(r.orders.length * frac)).forEach(o => o.items.forEach(it => { r[f] = r[f] || {}; r[f][`${o.slot}_${it.k}`] = {by:'x@test', byName:'臨時工', at:Date.now() - 864e5}; })); };
+  bigRounds.forEach((r, i) => { if(i < 5){ mark(r, 'placed', 1); mark(r, 'checked', 1); } else if(i === 5){ mark(r, 'placed', 1); mark(r, 'checked', .4); } else if(i === 6) mark(r, 'placed', .3); });
+  const pick = id => id === 'demobig' ? [bigTask, bigRounds] : [task, rounds];
   const subs = new Set(); const emit = () => subs.forEach(f => f());
   const setPath = (obj, path, v) => { const ks = path.split('.'); let o = obj; ks.slice(0,-1).forEach(k => o = o[k] = o[k] || {}); if(v === null) delete o[ks.at(-1)]; else o[ks.at(-1)] = v; };
   window.__demo = {task, rounds, emit};
@@ -242,19 +255,19 @@ function demoApi(){
     onAuth(cb){ setTimeout(() => cb({email:'me@test', displayName:'測試員'}), 0); },
     login(){}, logout(){ location.reload(); },
     async profile(){ return {ok:true, blocked:false, name:'測試員', warehouses:['汐止倉', '東門倉']}; },
-    watchTasks(cb){ const f = () => cb(task.deleted ? [] : [task]); subs.add(f); f(); return () => subs.delete(f); },
-    watchTask(id, cb){ const f = () => cb({...task}, rounds.map(r => JSON.parse(JSON.stringify(r)))); subs.add(f); f(); return () => subs.delete(f); },
+    watchTasks(cb){ const f = () => cb([task, ...(bigDemo ? [bigTask] : [])].filter(t => !t.deleted)); subs.add(f); f(); return () => subs.delete(f); },
+    watchTask(id, cb){ const f = () => { const [t, rs] = pick(id); cb(t.deleted ? null : {...t}, rs.map(r => JSON.parse(JSON.stringify(r)))); }; subs.add(f); f(); return () => subs.delete(f); },
     async join(){},
-    async updateRound(tid, rid, patch){ const r = rounds.find(x => x.id === rid); for(const [k, v] of Object.entries(patch)) setPath(r, k, v); emit(); },
-    async updateTask(tid, patch){ Object.assign(task, patch); emit(); },
+    async updateRound(tid, rid, patch){ const r = pick(tid)[1].find(x => x.id === rid); for(const [k, v] of Object.entries(patch)) setPath(r, k, v); emit(); },
+    async updateTask(tid, patch){ Object.assign(pick(tid)[0], patch); emit(); },
     async addLog(){},
-    async getRounds(){ return rounds.map(r => JSON.parse(JSON.stringify(r))); },
-    async deleteTask(){ task.deleted = true; emit(); },
+    async getRounds(tid){ return pick(tid)[1].map(r => JSON.parse(JSON.stringify(r))); },
+    async deleteTask(tid){ pick(tid)[0].deleted = true; emit(); },
   };
 }
 
 /* ================= 狀態與工具 ================= */
-const S = {view:'login', taskId:null, task:null, rounds:[], rid:null, mode:'pick', itemKey:null, slot:null, showClosed:false, unsub:null, unsubTasks:null, tasks:[], warned:{}};
+const S = {listTab: (() => { try{ return localStorage.getItem('seedListTab') || 'daily'; }catch(e){ return 'daily'; } })(), q:'', view:'login', taskId:null, task:null, rounds:[], rid:null, mode:'pick', itemKey:null, slot:null, showClosed:false, unsub:null, unsubTasks:null, tasks:[], warned:{}};
 const round = () => S.rounds.find(r => r.id === S.rid);
 const faceOf = slot => slot <= PER_FACE ? 'A' : 'B';
 const pkey = (slot, k) => `${slot}_${k}`;
@@ -423,12 +436,15 @@ const fmtDay = d => d ? `${d.slice(4, 6)}/${d.slice(6, 8)}` : '';
 function renderTasks(app){
   setHeader('播種任務', false);
   const mine = S.tasks.filter(t => taskAccess(t) === 'ok');
-  const list = mine.filter(t => S.showClosed || (t.status !== 'closed' && !pastDone(t))).sort((a,b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const open = mine.filter(t => S.showClosed || (t.status !== 'closed' && !pastDone(t))).sort((a,b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const nBig = open.filter(isBig).length, tab = nBig ? S.listTab : 'daily';
+  const list = open.filter(t => isBig(t) === (tab === 'big'));
   const nClosed = mine.filter(t => t.status === 'closed' || pastDone(t)).length;
   app.innerHTML = `
     <div class="card row"><div><div class="muted">${esc(me.name)}（${esc(me.email)}）</div>
       <div style="font-size:17px">📍 <b>${me.wh ? esc(me.wh) : '未選倉庫'}</b>${me.warehouses.length > 1 ? ' <button class="btn ghost small" id="swWh" style="display:inline-block;width:auto;padding:2px 10px;font-size:13px">切換</button>' : ''}</div></div>
       <button class="btn ghost small" id="logout" style="flex:none">登出</button></div>
+    ${nBig ? `<div class="seg"><button data-lt="daily" class="${tab === 'daily' ? 'on' : ''}">日常出貨（${open.length - nBig}）</button><button data-lt="big" class="${tab === 'big' ? 'on' : ''}">大型專案（${nBig}）</button></div>` : ''}
     <div class="list">${list.map(t => { const asg = (t.assignees || []).includes(me.email), ships = taskShips(t, []);
       return `
       <div class="item ${t.status === 'closed' || t.doneDay ? 'done' : ''}" data-id="${esc(t.id)}">
@@ -443,7 +459,11 @@ function renderTasks(app){
   $('#showClosed').onchange = e => { S.showClosed = e.target.checked; render(); };
   $('#logout').onclick = () => api.logout();
   const sw = $('#swWh'); if(sw) sw.onclick = () => chooseWh(openTasks);
+  app.querySelectorAll('[data-lt]').forEach(b => b.onclick = () => { S.listTab = b.dataset.lt; try{ localStorage.setItem('seedListTab', S.listTab); }catch(e){} render(); });
 }
+/* 大型專案：發布時勾的（order-batcher v1.38 起寫 big）；更早的任務超過 10 波就當大型 */
+const BIG_ROUNDS = 10;
+const isBig = t => t.big !== undefined ? !!t.big : (t.rounds || 0) > BIG_ROUNDS;
 /* ================= 倉庫（分店）=================
    v2026-11-30-2：登入後選「今天在哪個倉」（只能選 Hub 帳號勾的倉庫），只看那個倉的任務；手機記住上次選的。
    被指派、拿到網址都不再是例外：別的倉的任務要先切換（帳號有那個倉才行）。這是畫面上的區隔，不是資料庫權限。
@@ -508,7 +528,8 @@ function renderTask(app){
   let tot = 0, put = 0, flags = 0, ck = 0, ckt = 0, iss = 0, pkn = 0, pkt = 0, nDone = 0;
   S.rounds.forEach(r => { const s = roundStat(r), c = checkStat(r), pk = pickStat(r); tot += s.total; put += s.put; flags += Object.keys(r.flags || {}).length; ck += c.done; ckt += c.total; iss += c.issues;
     pkn += pk.n; pkt += pk.total; if(waveState(r).key === 'done') nDone++; });
-  const ships = taskShips(t, S.rounds), allDone = taskDone(S.rounds).done;
+  const ships = taskShips(t, S.rounds), allDone = taskDone(S.rounds).done, big = isBig(t);
+  const focusQ = document.activeElement && document.activeElement.id === 'tq';   // 資料更新會重畫，打字中的搜尋框要保留游標
   app.innerHTML = `
     ${allDone && t.status !== 'closed' ? '<div class="banner ok">這個任務全部檢查完成 🎉 明天會自動結束並從清單隱藏；刪除前會詢問發布者是否下載人員統計。</div>' : ''}
     <div class="card"><div class="row" style="align-items:flex-start"><div><div class="muted">${[t.project, t.wh, ships.join('、')].filter(Boolean).map(esc).join('・')}</div>
@@ -516,12 +537,8 @@ function renderTask(app){
         <button class="more" id="taskMore" aria-label="更多功能">⋯</button></div>
       <div class="stages">${[['撿貨', pkn, pkt], ['播種', put, tot], ['檢查', ck, ckt]].map(([l, a, b]) =>
         `<span>${l}</span><div class="bar"><i style="width:${b ? a / b * 100 : 0}%${l === '檢查' ? ';background:var(--steel)' : ''}"></i></div><span class="n">${b ? Math.round(a / b * 100) : 0}%</span>`).join('')}</div></div>
-    <div class="list">${S.rounds.map(r => { const w = waveState(r), nf = Object.keys(r.flags || {}).length, ppl = activePeople(r);
-      return `<div class="item ${w.key === 'done' ? 'done' : ''}" data-r="${esc(r.id)}"><div class="main">
-        <div class="t">第 ${r.no} 波${shipOf(r) ? '・' + esc(shipOf(r)) : ''}${r.sheet && r.sheet !== shipOf(r) ? '・' + esc(r.sheet) : ''}</div>
-        <div class="s">單序 ${r.seqFrom}–${r.seqTo}・${(r.orders || []).length} 籃${nf ? `・<span class="pill warn">${nf} 異動</span>` : ''}${w.issues ? `・<span class="pill warn">${w.issues} 問題</span>` : ''}${ppl.length ? `・👤 ${esc(ppl.join('、'))}` : ''}</div>
-        <div class="bar"><i style="width:${w.pct}%"></i></div></div>
-        <span class="pill ${w.cls}" style="flex:none">${w.label}</span></div>`; }).join('')}</div>`;
+    ${big ? bigOverview(t) : `<div class="list">${S.rounds.map(waveCard).join('')}</div>`}`;
+  if(big) bindBig(app, focusQ);
   app.querySelectorAll('[data-r]').forEach(el => el.onclick = () => openRound(el.dataset.r));
   $('#taskMore').onclick = () => taskMenu(t);
 }
@@ -561,6 +578,55 @@ function taskMenu(t){
       close(); toast('已刪除'); openTasks();
     }catch(e){ toast('刪除失敗：' + e.message, 5000); dt.disabled = false; dt.textContent = '刪除這個任務'; close(); openTask(id); }
   };
+}
+function waveCard(r){
+  const w = waveState(r), nf = Object.keys(r.flags || {}).length, ppl = activePeople(r);
+  return `<div class="item ${w.key === 'done' ? 'done' : ''}" data-r="${esc(r.id)}"><div class="main">
+        <div class="t">第 ${r.no} 波${shipOf(r) ? '・' + esc(shipOf(r)) : ''}${r.sheet && r.sheet !== shipOf(r) ? '・' + esc(r.sheet) : ''}</div>
+        <div class="s">單序 ${r.seqFrom}–${r.seqTo}・${(r.orders || []).length} 籃${nf ? `・<span class="pill warn">${nf} 異動</span>` : ''}${w.issues ? `・<span class="pill warn">${w.issues} 問題</span>` : ''}${ppl.length ? `・👤 ${esc(ppl.join('、'))}` : ''}</div>
+        <div class="bar"><i style="width:${w.pct}%"></i></div></div>
+        <span class="pill ${w.cls}" style="flex:none">${w.label}</span></div>`;
+}
+/* 大型專案總覽：處理到哪、下一波、搜尋；波次分「進行中／未開始／已完成」，後兩組折疊 */
+const RANGE = ns => { if(!ns.length) return ''; const out = []; let a = ns[0], b = ns[0];
+  ns.slice(1).concat([null]).forEach(n => { if(n === b + 1){ b = n; return; } out.push(a === b ? `${a}` : `${a}–${b}`); a = b = n; }); return out.join('、'); };
+function bigOverview(t){
+  const ws = S.rounds.map(r => ({r, w: waveState(r)}));
+  const act = ws.filter(x => x.w.key !== 'todo' && x.w.key !== 'done'), todo = ws.filter(x => x.w.key === 'todo'), done = ws.filter(x => x.w.key === 'done');
+  let nb = 0, nd = 0; S.rounds.forEach(r => { const c = checkStat(r); nb += c.total; nd += c.done; });
+  const next = todo[0];
+  const grp = (title, xs, open) => xs.length ? `<details class="grp" ${open ? 'open' : ''}><summary>${title}（${xs.length} 波）</summary><div class="list">${xs.map(x => waveCard(x.r)).join('')}</div></details>` : '';
+  return `<div class="card"><div style="font-size:22px;font-weight:800">${fmtN(nd)} <span style="font-size:15px;font-weight:400;color:var(--mute)">/ ${fmtN(nb)} 單檢查完成・${nb ? Math.round(nd / nb * 100) : 0}%</span></div>
+      <div class="bar" style="height:10px"><i style="width:${nb ? nd / nb * 100 : 0}%;background:var(--steel)"></i></div>
+      <div class="big-now">${act.length ? `🔄 進行中：第 <b>${RANGE(act.map(x => x.r.no))}</b> 波` : done.length === ws.length ? '🎉 全部完成' : '還沒有開始的波'}</div>
+      ${next ? `<button class="btn" id="nextWave" data-r="${esc(next.r.id)}" style="margin-top:10px">開始下一波：第 ${next.r.no} 波</button>` : ''}
+      <input type="search" id="tq" value="${esc(S.q)}" placeholder="搜尋波號、單序、訂單編號、收件人" style="width:100%;margin-top:10px;padding:10px;font-size:16px;border:1px solid var(--line);border-radius:8px">
+      <div class="hits list" id="hits" style="margin-top:8px">${searchHits(S.q)}</div></div>
+    ${grp('進行中', act, true)}${grp('未開始', todo, false)}${grp('已完成', done, false)}`;
+}
+const fmtN = n => Number(n).toLocaleString('en-US');
+/* 搜尋：「66波」「第66波」找波號；數字找單序／訂單編號；文字找收件人。最多列 20 筆 */
+function searchHits(q){
+  q = String(q || '').trim(); if(!q) return '';
+  const wm = q.match(/^第?\s*(\d+)\s*波$/), out = [];
+  if(wm){ const r = S.rounds.find(x => x.no === Number(wm[1])); return r ? waveCard(r) : '<div class="muted">沒有這一波</div>'; }
+  const ql = q.toLowerCase();
+  for(const r of S.rounds){ for(const o of (r.orders || [])){
+    if(String(o.seq) === q || String(o.id || '').toLowerCase().includes(ql) || String(o.name || '').toLowerCase().includes(ql)) out.push({r, o});
+    if(out.length >= 20) break; } if(out.length >= 20) break; }
+  if(!out.length) return '<div class="muted">找不到符合的訂單</div>';
+  return out.map(({r, o}) => `<div class="item" data-hr="${esc(r.id)}" data-hs="${o.slot}"><div class="main"><div class="t" style="font-size:15px">第 ${r.no} 波・${o.slot} 號籃・${esc(o.name)}</div>
+    <div class="s">單序 ${o.seq}・${esc(o.id)}${isCancel(r, o.slot) ? '・<span class="pill warn">取消</span>' : ''}</div></div></div>`).join('');
+}
+function bindBig(app, focusQ){
+  const q = $('#tq');
+  const bindHits = () => {
+    app.querySelectorAll('#hits [data-r]').forEach(el => el.onclick = () => openRound(el.dataset.r));
+    app.querySelectorAll('[data-hr]').forEach(el => el.onclick = () => { S.rid = el.dataset.hr; S.slot = Number(el.dataset.hs); S.mode = 'slot'; S.view = 'slot'; render(); window.scrollTo(0, 0); });
+  };
+  q.oninput = () => { S.q = q.value; $('#hits').innerHTML = searchHits(S.q); bindHits(); };
+  bindHits();
+  if(focusQ){ q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
 }
 /* 每一波目前在哪個階段：完成＞檢查中＞播種中＞撿貨中＞未開始；進度條＝撿貨、播種、檢查三段平均 */
 function waveState(r){
