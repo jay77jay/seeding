@@ -48,6 +48,10 @@ main{max-width:720px;margin:0 auto;padding:12px}
 .stages{display:grid;grid-template-columns:auto 1fr auto;gap:4px 10px;align-items:center;margin-top:10px;font-size:13px}
 .stages .bar{margin:0}
 .stages .n{color:var(--mute);font-variant-numeric:tabular-nums;text-align:right}
+.loc{color:var(--steel);font-weight:700;font-size:15px}
+.locbtn{border:1px solid var(--line);background:#fff;border-radius:6px;font-size:12px;padding:2px 8px;margin-left:6px;color:var(--steel);cursor:pointer;vertical-align:middle}
+table.lt{width:100%;border-collapse:collapse;font-size:13px}
+table.lt td,table.lt th{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left;vertical-align:top}
 details.grp{margin:10px 0}
 details.grp>summary{cursor:pointer;font-weight:700;color:var(--steel);padding:8px 2px;list-style:none}
 details.grp>summary::before{content:'▸ ';}
@@ -135,6 +139,10 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
         owners{ 商品雜湊: {email,name,at,item} }  誰負責這個商品（不擋人，只提醒）
         flags{ 籃號: {type:'cancel'|'priority',...} }、issues{ 籃號: {type:'short'|'extra'|'wrong',note,...} }
      seeding_tasks/{taskId}/log        取消／優先／問題等異動紀錄
+     seeding_locations/{倉庫__客戶}      商品位置表（從 SG 庫存匯出檔上傳）：wh、client、skus[]、locs[]（同索引對應）、count、updatedAt/By；上傳時檔案裡有的客戶整份換新
+     seeding_loc_fixes/{auto}           現場位置修正：wh、sku、name、oldLoc、newLoc、status(open|fixed|replaced)、by/byName/at、taskId/taskName、fixedBy/fixedByName/fixedAt
+                                        open 的修正優先於位置表；主管在 SG 改好後勾「已在 SG 修正」，或之後上傳的位置檔已是新位置時自動結案
+     seeding_settings/config            locAdmins[]：除了 Hub 管理員，還可以上傳位置表、處理修正清單的人
    籃號：A 面 1～25、B 面 26～50，每面 5 層 × 5 格，從最上層左邊開始往右、再往下。
    任務清單：只列「目前選的倉庫」（登入後選，只能選 hub_settings/users.warehouses 裡的）的任務，點進去就加入；被指派只是標記，別的倉的任務網址要先切換倉庫。
    拿到任務網址（?task=）的 Hub 使用者也能加入（沒有 wh 的舊任務靠這個）。
@@ -143,7 +151,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      過了 doneDay 那天 → 清單打開時自動 status:'closed'（隱藏）
      已自動結束的任務 → 發布者或 Hub 管理員打開清單時，跳窗詢問是否先下載人員統計，再刪除（可選「先保留」，當天不再問）
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-11-30-3';
+const SEED_VERSION = '2026-11-30-4';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -219,6 +227,19 @@ function fireApi(){
       return T(taskId).collection('rounds').doc(rid).update(p);
     },
     updateTask(taskId, patch){ return T(taskId).update(patch); },
+    // ---- 商品位置（v2026-11-30-4）
+    watchLocs(wh, cb, err){
+      let base = [], fixes = [], g1 = false, g2 = false; const push = () => g1 && g2 && cb(base, fixes);
+      const u1 = db.collection('seeding_locations').where('wh', '==', wh).onSnapshot(qs => { g1 = true; base = qs.docs.map(d => ({id: d.id, ...d.data()})); push(); }, e => { g1 = true; push(); err(e); });
+      const u2 = db.collection('seeding_loc_fixes').where('wh', '==', wh).where('status', '==', 'open').onSnapshot(qs => { g2 = true; fixes = qs.docs.map(d => ({id: d.id, ...d.data()})); push(); }, e => { g2 = true; push(); err(e); });
+      return () => { u1(); u2(); };
+    },
+    saveLocGroup(g){ return db.collection('seeding_locations').doc(locDocId(g.wh, g.client)).set(g); },
+    addFix(x){ return db.collection('seeding_loc_fixes').add(x); },
+    updateFix(id, patch){ return db.collection('seeding_loc_fixes').doc(id).update(patch); },
+    async listFixes(wh){ const qs = await db.collection('seeding_loc_fixes').where('wh', '==', wh).get(); return qs.docs.map(d => ({id: d.id, ...d.data()})).sort((a, b) => b.at - a.at); },
+    async getSettings(){ const d = await db.collection('seeding_settings').doc('config').get(); return d.exists ? d.data() : {}; },
+    setSettings(patch){ return db.collection('seeding_settings').doc('config').set(patch, {merge: true}); },
     async getRounds(taskId){ const qs = await T(taskId).collection('rounds').get(); return qs.docs.map(d => ({id:d.id, ...d.data()})).sort((a,b) => a.no - b.no); },
     addLog(taskId, x){ return T(taskId).collection('log').add({...x, at: Date.now(), by: me.email, byName: me.name}); },
     // Firestore 刪文件不會連子集合一起刪：先刪 rounds、log 底下每一筆，最後刪任務本身
@@ -248,13 +269,17 @@ function demoApi(){
   const mark = (r, f, frac) => { r.orders.slice(0, Math.round(r.orders.length * frac)).forEach(o => o.items.forEach(it => { r[f] = r[f] || {}; r[f][`${o.slot}_${it.k}`] = {by:'x@test', byName:'臨時工', at:Date.now() - 864e5}; })); };
   bigRounds.forEach((r, i) => { if(i < 5){ mark(r, 'placed', 1); mark(r, 'checked', 1); } else if(i === 5){ mark(r, 'placed', 1); mark(r, 'checked', .4); } else if(i === 6) mark(r, 'placed', .3); });
   const pick = id => id === 'demobig' ? [bigTask, bigRounds] : [task, rounds];
+  // 位置：示範用（SKU-0～SKU-11 各種貨架格式，有幾個沒有位置）
+  const demoLocs = ['A142', 'C435上', 'A151', 'B241下', '馥芙區', '', 'A142、B214', 'E341', '', 'D223', 'B2走道', 'C435下'];
+  const locDocs = new Map([['汐止倉__示範客戶', {wh:'汐止倉', client:'示範客戶', skus: demoLocs.map((_, i) => 'SKU-' + i).filter((_, i) => demoLocs[i]), locs: demoLocs.filter(Boolean), count: demoLocs.filter(Boolean).length, updatedAt: Date.now() - 864e5, updatedBy:'boss@test', updatedByName:'主管'}]]);
+  const fixes = []; let settings = {locAdmins: []};
   const subs = new Set(); const emit = () => subs.forEach(f => f());
   const setPath = (obj, path, v) => { const ks = path.split('.'); let o = obj; ks.slice(0,-1).forEach(k => o = o[k] = o[k] || {}); if(v === null) delete o[ks.at(-1)]; else o[ks.at(-1)] = v; };
   window.__demo = {task, rounds, emit};
   return {
     onAuth(cb){ setTimeout(() => cb({email:'me@test', displayName:'測試員'}), 0); },
     login(){}, logout(){ location.reload(); },
-    async profile(){ return {ok:true, blocked:false, name:'測試員', warehouses:['汐止倉', '東門倉']}; },
+    async profile(){ return {ok:true, blocked:false, admin:true, name:'測試員', warehouses:['汐止倉', '東門倉']}; },
     watchTasks(cb){ const f = () => cb([task, ...(bigDemo ? [bigTask] : [])].filter(t => !t.deleted)); subs.add(f); f(); return () => subs.delete(f); },
     watchTask(id, cb){ const f = () => { const [t, rs] = pick(id); cb(t.deleted ? null : {...t}, rs.map(r => JSON.parse(JSON.stringify(r)))); }; subs.add(f); f(); return () => subs.delete(f); },
     async join(){},
@@ -263,11 +288,18 @@ function demoApi(){
     async addLog(){},
     async getRounds(tid){ return pick(tid)[1].map(r => JSON.parse(JSON.stringify(r))); },
     async deleteTask(tid){ pick(tid)[0].deleted = true; emit(); },
+    watchLocs(wh, cb){ const f = () => cb([...locDocs.values()].filter(d => d.wh === wh).map(d => ({...d})), fixes.filter(x => x.wh === wh && x.status === 'open').map(x => ({...x}))); subs.add(f); f(); return () => subs.delete(f); },
+    async saveLocGroup(g){ locDocs.set(locDocId(g.wh, g.client), {...g}); emit(); },
+    async addFix(x){ fixes.push({...x, id: 'f' + fixes.length}); emit(); },
+    async updateFix(id, patch){ Object.assign(fixes.find(x => x.id === id), patch); emit(); },
+    async listFixes(wh){ return fixes.filter(x => x.wh === wh).map(x => ({...x})).sort((a, b) => b.at - a.at); },
+    async getSettings(){ return {...settings}; },
+    async setSettings(patch){ settings = {...settings, ...patch}; },
   };
 }
 
 /* ================= 狀態與工具 ================= */
-const S = {listTab: (() => { try{ return localStorage.getItem('seedListTab') || 'daily'; }catch(e){ return 'daily'; } })(), q:'', view:'login', taskId:null, task:null, rounds:[], rid:null, mode:'pick', itemKey:null, slot:null, showClosed:false, unsub:null, unsubTasks:null, tasks:[], warned:{}};
+const S = {loc: {wh: null, unsub: null, base: new Map(), fix: new Map(), groups: []}, locFixAll: null, listTab: (() => { try{ return localStorage.getItem('seedListTab') || 'daily'; }catch(e){ return 'daily'; } })(), q:'', view:'login', taskId:null, task:null, rounds:[], rid:null, mode:'pick', itemKey:null, slot:null, showClosed:false, unsub:null, unsubTasks:null, tasks:[], warned:{}};
 const round = () => S.rounds.find(r => r.id === S.rid);
 const faceOf = slot => slot <= PER_FACE ? 'A' : 'B';
 const pkey = (slot, k) => `${slot}_${k}`;
@@ -327,6 +359,65 @@ function byName(a, b){
 // 撿貨清單：依品名排序（勾了不移動位置）；整項都取消的商品不用撿
 // 撿貨清單：要撿的數量＝這一波全部，扣掉「取消」「優先」的訂單（優先單通常先配好先出），再扣掉已經放進籃子的
 // 依品名排序（勾了不移動位置）；扣完不用撿的排在最後、不算進撿貨進度
+/* ================= 商品位置 =================
+   位置表依倉庫存，用 SKU 對應「貨架」；現場修正（open）優先。
+   排序：標準編號 A142＝A1 架第 4 層第 2 格，依 架→層→格，「上」在「下」前；只寫區域（馥芙區）的排後面、同區一起；沒位置的最後。
+   一波裡沒有任何標準編號（全部是區域或空白）就整波照品名。 */
+const locDocId = (wh, client) => `${wh}__${client}`.replace(/\//g, '／').slice(0, 700);
+function ensureLocs(wh){
+  if(!wh || S.loc.wh === wh) return;
+  if(S.loc.unsub) S.loc.unsub();
+  S.loc = {wh, unsub: null, base: new Map(), fix: new Map(), groups: []};
+  let warned = false;
+  S.loc.unsub = api.watchLocs(wh, (groups, fixes) => {
+    const base = new Map();
+    groups.forEach(g => (g.skus || []).forEach((k, i) => { const v = (g.locs || [])[i]; if(!v) return; const old = base.get(k); base.set(k, old && old !== v ? `${old}、${v}` : v); }));
+    const fix = new Map(); fixes.sort((a, b) => a.at - b.at).forEach(f => fix.set(f.sku, f));
+    Object.assign(S.loc, {base, fix, groups});
+    if(S.view === 'round' || S.view === 'locs') render();
+  }, e => { if(!warned){ warned = true; toast('讀取位置表失敗：' + e.message, 5000); } });
+}
+function locOf(sku){
+  if(!sku) return {loc: '', fixed: null};
+  const f = S.loc.fix.get(sku);
+  return f ? {loc: f.newLoc, fixed: f} : {loc: S.loc.base.get(sku) || '', fixed: null};
+}
+function locKey(loc){
+  const t = String(loc || '').trim(); if(!t) return [2];
+  const m = t.match(/([A-Za-z])(\d+)/);
+  if(!m) return [1, t];
+  const d = m[2], rest = t.slice(m.index + m[0].length), suf = rest.startsWith('上') ? 0 : rest.startsWith('下') ? 2 : 1;
+  const [shelf, layer, cell] = d.length >= 3 ? [d.slice(0, -2), d.slice(-2, -1), d.slice(-1)] : [d, 0, 0];
+  return [0, m[1].toUpperCase(), Number(shelf), Number(layer), Number(cell), suf];
+}
+const cmpKey = (a, b) => { for(let i = 0; i < Math.max(a.length, b.length); i++){ const x = a[i], y = b[i]; if(x === y) continue; if(x === undefined) return -1; if(y === undefined) return 1;
+  return typeof x === 'number' && typeof y === 'number' ? x - y : coll.compare(String(x), String(y)); } return 0; };
+function sortByLoc(ps){
+  ps.forEach(p => { const l = locOf(p.sku); p.loc = l.loc; p.locFixed = l.fixed; p.lk = locKey(l.loc); });
+  if(!ps.some(p => p.lk[0] === 0)) return ps.sort(byName);
+  return ps.sort((a, b) => cmpKey(a.lk, b.lk) || byName(a, b));
+}
+function fixSheet(p){
+  const m = $('#modal'), sh = $('#sheet'); m.hidden = false;
+  sh.innerHTML = `<b style="font-size:18px">${p.loc ? '位置不對' : '填寫位置'}</b>
+    <p style="margin:6px 0">${esc(p.name)}<br><span class="muted">${esc(p.sku)}・目前位置：${p.loc ? esc(p.loc) : '（沒有）'}</span></p>
+    <input id="fxLoc" placeholder="正確位置，例如 A142" style="width:100%;padding:12px;font-size:18px;border:1px solid var(--line);border-radius:8px">
+    <p class="muted">送出後大家的畫面馬上改成新位置，並記錄在主管的「位置修正清單」，由主管去修正 SG。</p>
+    <div class="list"><button class="btn" id="fxGo">送出</button><button class="btn ghost" id="fxNo">取消</button></div>`;
+  const inp = $('#fxLoc'); setTimeout(() => inp.focus(), 50);
+  $('#fxNo').onclick = () => { m.hidden = true; };
+  $('#fxGo').onclick = async () => {
+    const v = inp.value.trim(); if(!v){ toast('請輸入正確位置'); return; }
+    if(v === p.loc){ toast('跟目前位置一樣'); return; }
+    $('#fxGo').disabled = true;
+    try{
+      const old = p.locFixed;
+      await api.addFix({wh: S.task.wh, sku: p.sku, name: p.name, oldLoc: p.loc || '', newLoc: v, status: 'open', taskId: S.taskId, taskName: S.task.name || '', ...stamp()});
+      if(old) await api.updateFix(old.id, {status: 'replaced', replacedAt: Date.now()}).catch(() => {});   // 同一個 SKU 再改：舊的那筆標成被取代
+      m.hidden = true; toast('已更新位置，會列入主管的修正清單'); buzz(40);
+    }catch(e){ toast('儲存失敗：' + e.message, 5000); $('#fxGo').disabled = false; }
+  };
+}
 function pickList(r){
   const m = new Map();
   (r.orders || []).forEach(o => o.items.forEach(it => {
@@ -339,7 +430,7 @@ function pickList(r){
     else if((r.placed || {})[pkey(o.slot, it.k)]) p.placed += q;
     else { p.need += q; p.baskets++; }
   }));
-  const ps = [...m.values()].sort(byName);
+  const ps = sortByLoc([...m.values()]);
   return [...ps.filter(p => p.need > 0), ...ps.filter(p => !p.need)];
 }
 const pickedOf = (r, key) => (r.picked || {})[hk(key)] || null;
@@ -361,7 +452,7 @@ function setHeader(title, back){
 $('#backBtn').onclick = () => {
   if(S.view === 'item' || S.view === 'slot' || S.view === 'check'){ S.view = 'round'; S.itemKey = null; S.slot = null; }
   else if(S.view === 'round'){ S.view = 'task'; S.rid = null; }
-  else if(S.view === 'task'){ openTasks(); return; }
+  else if(S.view === 'task' || S.view === 'locs'){ openTasks(); return; }
   render(); window.scrollTo(0, 0);
 };
 $('#flagBtn').onclick = () => openFlagSheet();
@@ -370,6 +461,7 @@ function render(){
   const app = $('#app');
   if(S.view === 'login') return;
   if(S.view === 'tasks') return renderTasks(app);
+  if(S.view === 'locs') return renderLocs(app);
   if(!S.task){ app.innerHTML = '<div class="card muted">讀取中…</div>'; return; }
   if(S.view === 'task') return renderTask(app);
   const r = round(); if(!r){ S.view = 'task'; return renderTask(app); }
@@ -444,6 +536,7 @@ function renderTasks(app){
     <div class="card row"><div><div class="muted">${esc(me.name)}（${esc(me.email)}）</div>
       <div style="font-size:17px">📍 <b>${me.wh ? esc(me.wh) : '未選倉庫'}</b>${me.warehouses.length > 1 ? ' <button class="btn ghost small" id="swWh" style="display:inline-block;width:auto;padding:2px 10px;font-size:13px">切換</button>' : ''}</div></div>
       <button class="btn ghost small" id="logout" style="flex:none">登出</button></div>
+    ${me.locMgr && me.wh ? `<button class="btn ghost" id="locMgr" style="margin-bottom:10px">📍 ${esc(me.wh)}位置管理${S.loc.wh === me.wh && S.loc.fix.size ? `（${S.loc.fix.size} 筆待修正）` : ''}</button>` : ''}
     ${nBig ? `<div class="seg"><button data-lt="daily" class="${tab === 'daily' ? 'on' : ''}">日常出貨（${open.length - nBig}）</button><button data-lt="big" class="${tab === 'big' ? 'on' : ''}">大型專案（${nBig}）</button></div>` : ''}
     <div class="list">${list.map(t => { const asg = (t.assignees || []).includes(me.email), ships = taskShips(t, []);
       return `
@@ -459,6 +552,7 @@ function renderTasks(app){
   $('#showClosed').onchange = e => { S.showClosed = e.target.checked; render(); };
   $('#logout').onclick = () => api.logout();
   const sw = $('#swWh'); if(sw) sw.onclick = () => chooseWh(openTasks);
+  const lm = $('#locMgr'); if(lm) lm.onclick = openLocs;
   app.querySelectorAll('[data-lt]').forEach(b => b.onclick = () => { S.listTab = b.dataset.lt; try{ localStorage.setItem('seedListTab', S.listTab); }catch(e){} render(); });
 }
 /* 大型專案：發布時勾的（order-batcher v1.38 起寫 big）；更早的任務超過 10 波就當大型 */
@@ -505,7 +599,7 @@ function openTask(id){
   S.unsub = api.watchTask(id, (t, rs) => {
     if(!t){ S.unsub && S.unsub(); S.unsub = null; toast('找不到這個任務（可能已被刪除或網址有誤）', 5000); openTasks(); return; }
     if(taskAccess(t) !== 'ok'){ S.task = null; renderNoAccess(t); return; }
-    S.task = t; S.rounds = rs;
+    S.task = t; S.rounds = rs; ensureLocs(t.wh);
     // 點進來（從清單或網址）就自動加入成員，之後任務會出現在他的清單
     if(!joined && !(t.members || []).includes(me.email)){ joined = true; api.join(id).catch(() => {}); }
     syncDone(t, rs);
@@ -661,9 +755,10 @@ function renderRound(app, r){
       + `<p class="muted" style="margin:0 0 8px">先把這一波要的商品撿齊：撿齊一種就點一下打勾，大家都看得到。右邊數字是<b>還要撿的件數</b>，已扣掉優先、取消的訂單和已經放進籃子的。數量不夠的話照撿，配完到「檢查」回報缺件。</p>`
       + `<ul class="lines">${ps.map((p, i) => { const pd = pickedOf(r, p.key), ls = less(p);
         if(!p.need) return `<li class="put" style="opacity:.5;cursor:default"><span class="ck">－</span><span class="n">${esc(p.name)}<br><span class="muted">不用撿：共 ${p.all}，${esc(ls.join('、'))}</span></span><span class="q">0</span></li>`;
-        return `<li class="${pd ? 'put' : ''}" data-pi="${i}"><span class="ck">${pd ? '✓' : ''}</span><span class="n">${esc(p.name)}<br><span class="muted">${p.sku ? esc(p.sku) + '・' : ''}${p.baskets} 籃${ls.length ? `・共 ${p.all}，扣${esc(ls.join('、'))}` : ''}${pd ? `・${esc(pd.byName || pd.by)} ${fmtTime(pd.at)}` : ''}</span></span><span class="q">${p.need}</span></li>`; }).join('')}</ul>`;
+        return `<li class="${pd ? 'put' : ''}" data-pi="${i}"><span class="ck">${pd ? '✓' : ''}</span><span class="n">${p.loc ? `<span class="loc">📍 ${esc(p.loc)}</span>${p.locFixed ? ' <span class="pill warn">現場修正</span>' : ''}<br>` : ''}${esc(p.name)}<br><span class="muted">${p.sku ? esc(p.sku) + '・' : ''}${p.baskets} 籃${ls.length ? `・共 ${p.all}，扣${esc(ls.join('、'))}` : ''}${pd ? `・${esc(pd.byName || pd.by)} ${fmtTime(pd.at)}` : ''}</span>${p.sku ? `<button class="locbtn" data-lf="${i}">${p.loc ? '位置不對' : '填位置'}</button>` : ''}</span><span class="q">${p.need}</span></li>`; }).join('')}</ul>`;
     app.innerHTML = roundHead(r) + body;
     app.querySelectorAll('[data-m]').forEach(b => b.onclick = () => { S.mode = b.dataset.m; render(); });
+    app.querySelectorAll('[data-lf]').forEach(b => b.onclick = e => { e.stopPropagation(); fixSheet(ps[Number(b.dataset.lf)]); });
     app.querySelectorAll('[data-pi]').forEach(el => el.onclick = () => {
       const p = ps[Number(el.dataset.pi)], on = !pickedOf(r, p.key);
       buzz(on ? 30 : [20, 40, 20]);
@@ -909,6 +1004,96 @@ function openFindSheet(){
   draw(); $('#fq').focus();
 }
 
+/* ================= 位置管理（Hub 管理員與 locAdmins）=================
+   上傳 SG 庫存匯出檔（欄位：客戶、庫存SKU、倉庫、貨架；名稱有點不同也找得到）：檔案裡有的「倉庫＋客戶」整份換新，沒有的不動。
+   現場修正清單：下載 Excel 去改 SG，改好勾「已在 SG 修正」。 */
+function openLocs(){
+  if(S.unsub){ S.unsub(); S.unsub = null; }
+  S.view = 'locs'; S.taskId = null; S.task = null; S.locFixAll = null;
+  ensureLocs(me.wh); render();
+  api.listFixes(me.wh).then(fs => { S.locFixAll = fs; if(S.view === 'locs') render(); }).catch(e => { S.locFixAll = []; toast('讀取修正清單失敗：' + e.message, 5000); });
+}
+function renderLocs(app){
+  setHeader('位置管理', true);
+  const L = S.loc, fixes = (S.locFixAll || []).map(f => L.fix.has(f.sku) && L.fix.get(f.sku).id === f.id ? f : f.status === 'open' ? {...f, status: 'replaced'} : f);
+  const open = fixes.filter(f => f.status === 'open'), recent = fixes.filter(f => f.status === 'fixed').slice(0, 30);
+  const groups = [...L.groups].sort((a, b) => coll.compare(a.client, b.client));
+  app.innerHTML = `
+    <div class="card"><b style="font-size:17px">📍 ${esc(me.wh)}位置表</b>
+      <p class="muted" style="margin:4px 0 8px">上傳 SG 的庫存匯出檔（要有「客戶」「庫存SKU」「倉庫」「貨架」欄）。檔案裡有的客戶整份換新，沒出現的客戶不變；現場修正過、還沒在 SG 改好的位置不會被蓋掉。</p>
+      ${groups.length ? `<table class="lt"><tr><th>客戶</th><th>SKU 數</th><th>更新</th></tr>${groups.map(g => `<tr><td>${esc(g.client)}</td><td>${fmtN(g.count || 0)}</td><td>${fullTime(g.updatedAt)}<br><span class="muted">${esc(g.updatedByName || g.updatedBy || '')}</span></td></tr>`).join('')}</table>` : '<p class="muted">還沒有上傳位置表。</p>'}
+      <label class="btn sec" style="margin-top:10px">上傳 SG 庫存匯出檔<input type="file" id="locFile" accept=".xlsx,.xls,.csv" hidden></label>
+      <p class="muted" id="locMsg"></p></div>
+    <div class="card"><div class="row"><b style="font-size:17px">現場位置修正（${S.locFixAll ? open.length : '…'} 筆待處理）</b><button class="btn ghost small" id="fxXls" style="flex:none;width:auto">下載 Excel</button></div>
+      <p class="muted" style="margin:4px 0 8px">撿貨時同事按「位置不對」改的位置。到 SG 改好後勾選；之後上傳的位置檔已經是新位置的，也會自動結案。</p>
+      ${!S.locFixAll ? '<p class="muted">讀取中…</p>' : open.length ? `<table class="lt"><tr><th></th><th>商品</th><th>原 → 正確</th><th>回報</th></tr>${open.map(f => `<tr><td><input type="checkbox" data-fx="${esc(f.id)}" style="width:22px;height:22px"></td><td>${esc(f.name || '')}<br><span class="muted">${esc(f.sku)}</span></td><td>${esc(f.oldLoc || '（無）')} → <b>${esc(f.newLoc)}</b></td><td>${esc(f.byName || f.by)}<br><span class="muted">${fullTime(f.at)}</span></td></tr>`).join('')}</table>` : '<p class="muted">目前沒有待處理的修正 👍</p>'}
+      ${recent.length ? `<details class="grp"><summary>最近已結案（${recent.length}）</summary><table class="lt">${recent.map(f => `<tr><td>${esc(f.name || '')}<br><span class="muted">${esc(f.sku)}</span></td><td>${esc(f.oldLoc || '（無）')} → ${esc(f.newLoc)}</td><td>${esc(f.fixedByName || f.fixedBy || '')}<br><span class="muted">${fullTime(f.fixedAt)}</span></td></tr>`).join('')}</table></details>` : ''}</div>
+    ${me.admin ? `<div class="card"><b>可以管理位置的人</b><p class="muted" style="margin:4px 0 8px">除了 Hub 管理員，這些人也可以上傳位置表、處理修正清單。一行一個 Google 帳號。</p>
+      <textarea id="locAdm" rows="4" style="width:100%;font-size:15px;border:1px solid var(--line);border-radius:8px;padding:8px">${esc((me.locAdmins || []).join('\n'))}</textarea>
+      <button class="btn ghost" id="locAdmSave" style="margin-top:8px">儲存名單</button></div>` : ''}`;
+  $('#locFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if(f) uploadLocFile(f); };
+  app.querySelectorAll('[data-fx]').forEach(c => c.onchange = async () => {
+    const f = open.find(x => x.id === c.dataset.fx); if(!f) return;
+    if(!confirm(`確定 SG 已經把「${f.name || f.sku}」改成 ${f.newLoc}？`)){ c.checked = false; return; }
+    try{ await api.updateFix(f.id, {status: 'fixed', fixedBy: me.email, fixedByName: me.name, fixedAt: Date.now()}); f.status = 'fixed'; f.fixedBy = me.email; f.fixedByName = me.name; f.fixedAt = Date.now(); toast('已結案'); render(); }
+    catch(e){ toast('儲存失敗：' + e.message, 5000); c.checked = false; }
+  });
+  $('#fxXls').onclick = async () => {
+    try{
+      await loadXlsx();
+      const st = {open: '待處理', fixed: '已在 SG 修正', replaced: '被後來的修正取代'};
+      const aoa = [['狀態', '倉庫', 'SKU', '品名', '原位置', '正確位置', '回報人', '回報時間', '任務', '結案人', '結案時間'],
+        ...fixes.map(f => [st[f.status] || f.status, f.wh, f.sku, f.name || '', f.oldLoc || '', f.newLoc, f.byName || f.by, fullTime(f.at), f.taskName || '', f.fixedByName || f.fixedBy || '', fullTime(f.fixedAt)])];
+      const wb = XLSX.utils.book_new(), ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = [12, 8, 18, 30, 14, 14, 10, 17, 24, 10, 17].map(n => ({wch: n}));
+      XLSX.utils.book_append_sheet(wb, ws, '位置修正'); XLSX.writeFile(wb, `${me.wh}_位置修正_${todayTW()}.xlsx`);
+    }catch(e){ toast('下載失敗：' + e.message, 5000); }
+  };
+  const sv = $('#locAdmSave'); if(sv) sv.onclick = async () => {
+    const list = [...new Set($('#locAdm').value.split(/[\s,，、]+/).map(x => x.trim().toLowerCase()).filter(x => x.includes('@')))];
+    try{ await api.setSettings({locAdmins: list}); me.locAdmins = list; toast(`已儲存 ${list.length} 人`); render(); }catch(e){ toast('儲存失敗：' + e.message, 5000); }
+  };
+}
+async function uploadLocFile(file){
+  const msg = t => { const el = $('#locMsg'); if(el) el.textContent = t; };
+  try{
+    msg('讀取中…'); await loadXlsx();
+    const wb = XLSX.read(await file.arrayBuffer()), aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {header: 1, defval: '', raw: false});
+    const hi = aoa.slice(0, 10).findIndex(r => r.some(c => /sku/i.test(String(c))));
+    if(hi < 0) throw new Error('找不到 SKU 欄（表頭要有「庫存SKU」或「SKU」）');
+    const hd = aoa[hi].map(c => String(c).trim()), col = re => hd.findIndex(h => re.test(h));
+    const cS = col(/sku/i), cL = col(/貨架|儲位|位置/), cW = col(/倉庫/), cC = col(/客戶/);
+    if(cL < 0) throw new Error('找不到貨架欄（表頭要有「貨架」「儲位」或「位置」）');
+    const gs = new Map(); let skipped = 0, denied = new Set();
+    aoa.slice(hi + 1).forEach(r => {
+      const sku = String(r[cS] || '').trim(), loc = String(r[cL] || '').trim(); if(!sku) return;
+      const wh = (cW >= 0 && String(r[cW] || '').trim()) || me.wh, client = (cC >= 0 && String(r[cC] || '').trim()) || '（未分客戶）';
+      if(!me.admin && !me.warehouses.includes(wh)){ denied.add(wh); return; }
+      const k = wh + '\u0001' + client; if(!gs.has(k)) gs.set(k, {wh, client, m: new Map()});
+      const g = gs.get(k); if(!g.m.has(sku)) g.m.set(sku, []);
+      if(!loc){ skipped++; return; }
+      if(!g.m.get(sku).includes(loc)) g.m.get(sku).push(loc);
+    });
+    if(!gs.size) throw new Error('檔案裡沒有可以上傳的資料' + (denied.size ? `（你的帳號沒有：${[...denied].join('、')}）` : ''));
+    const byWh = new Map(); gs.forEach(g => { const a = byWh.get(g.wh) || []; a.push(g); byWh.set(g.wh, a); });
+    const sum = [...byWh].map(([w, a]) => `${w}：${a.length} 個客戶、${fmtN(a.reduce((n, g) => n + [...g.m.values()].filter(v => v.length).length, 0))} 個有位置的 SKU`).join('\n');
+    if(!confirm(`將更新\n${sum}\n\n檔案裡有的客戶整份換新，沒出現的客戶不變。${skipped ? `\n（${fmtN(skipped)} 列貨架空白，當作沒有位置）` : ''}${denied.size ? `\n（略過你沒有權限的倉庫：${[...denied].join('、')}）` : ''}\n確定上傳？`)){ msg(''); return; }
+    msg('上傳中…'); const now = Date.now();
+    for(const g of gs.values()){
+      const ks = [...g.m.keys()].filter(k => g.m.get(k).length);
+      await api.saveLocGroup({wh: g.wh, client: g.client, skus: ks, locs: ks.map(k => g.m.get(k).join('、')), count: ks.length, updatedAt: now, updatedBy: me.email, updatedByName: me.name});
+    }
+    // 自動結案：上傳的新位置已經跟現場修正一樣，代表 SG 改好了
+    let auto = 0;
+    for(const [w, a] of byWh){
+      const nl = new Map(); a.forEach(g => g.m.forEach((v, k) => { if(v.length) nl.set(k, v.join('、')); }));
+      const fs = (await api.listFixes(w)).filter(f => f.status === 'open' && nl.get(f.sku) === f.newLoc);
+      for(const f of fs){ await api.updateFix(f.id, {status: 'fixed', fixedBy: 'SG', fixedByName: 'SG 位置檔已更新', fixedAt: now}); auto++; }
+    }
+    msg(`✅ 已上傳。${auto ? `${auto} 筆現場修正 SG 已改好，自動結案。` : ''}`); toast('位置表已更新');
+    if(S.view === 'locs') openLocs();
+  }catch(e){ msg('上傳失敗：' + e.message); }
+}
+
 /* ================= 人員統計下載（Excel）：誰撿貨、播種、檢查、回報問題 =================
    資料都在各波的 picked／placed／checked／issues，用登入帳號區分人；SheetJS 只在按下載時才載入（手機省流量） */
 function loadXlsx(){
@@ -1005,6 +1190,8 @@ api.onAuth(async (user, err) => {
     if(!pf.ok || pf.blocked){ renderLogin(`${user.email} 沒有使用權限，請聯絡管理員到 Hub 加入帳號。`); return; }
     me = {email: (user.email || '').toLowerCase(), name: pf.name, warehouses: pf.warehouses || [], admin: !!pf.admin, wh: ''};
   }catch(e){ renderLogin('讀取權限失敗：' + e.message); return; }
+  try{ const st = await api.getSettings(); me.locMgr = me.admin || (st.locAdmins || []).map(x => String(x).toLowerCase()).includes(me.email); me.locAdmins = st.locAdmins || []; }
+  catch(e){ me.locMgr = me.admin; me.locAdmins = []; }
   if(!me.warehouses.length && !me.admin){ renderLogin(`${me.email} 的 Hub 帳號還沒有設定倉庫，請聯絡管理員到 Hub 勾選你所屬的倉庫。`); return; }
   let saved = ''; try{ saved = localStorage.getItem(LS_WH) || ''; }catch(e){}
   me.wh = me.warehouses.includes(saved) ? saved : me.warehouses.length === 1 ? me.warehouses[0] : '';
