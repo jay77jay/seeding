@@ -1,10 +1,11 @@
 // 測 firestore.rules.next（名單規則＋訪客）。用法同 rules.test.mjs：
 //   npx firebase emulators:exec --only firestore --project demo-seeding "node tests/rules-next.test.mjs firestore.rules.next"
+//   port 跟著模擬器（FIRESTORE_EMULATOR_HOST），8080 被佔時在 firebase.json 改 port 即可。2026-11-30 模擬器實跑 69 項全過。
 import {initializeTestEnvironment, assertSucceeds, assertFails} from '@firebase/rules-unit-testing';
 import {doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, getDocs, query, where} from 'firebase/firestore';
 import {readFileSync} from 'fs';
 
-const env = await initializeTestEnvironment({projectId: 'demo-seeding', firestore: {rules: readFileSync(process.argv[2], 'utf8'), host: '127.0.0.1', port: 8080}});
+const env = await initializeTestEnvironment({projectId: 'demo-seeding', firestore: {rules: readFileSync(process.argv[2], 'utf8'), host: '127.0.0.1', port: Number((process.env.FIRESTORE_EMULATOR_HOST || ':8080').split(':').pop())}});
 await env.withSecurityRulesDisabled(async c => {
   const db = c.firestore();
   // 員工 a（小寫 key）、員工 Up（舊的原始大小寫 key）；管理員 boss（不在 users 名單，只在 admins）
