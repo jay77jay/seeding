@@ -45,6 +45,10 @@ main{max-width:720px;margin:0 auto;padding:12px}
 .pill.pri{background:var(--pri-bg);color:var(--pri)}
 .bar{height:6px;background:var(--soft);border-radius:3px;overflow:hidden;margin-top:6px}
 .bar i{display:block;height:100%;background:var(--ok)}
+.stages{display:grid;grid-template-columns:auto 1fr auto;gap:4px 10px;align-items:center;margin-top:10px;font-size:13px}
+.stages .bar{margin:0}
+.stages .n{color:var(--mute);font-variant-numeric:tabular-nums;text-align:right}
+.more{flex:none;width:40px;height:36px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:20px;font-weight:900;line-height:1;cursor:pointer;color:var(--steel)}
 .seg{display:flex;background:var(--soft);border-radius:10px;padding:3px;margin-bottom:10px}
 .seg button{flex:1;border:0;background:transparent;border-radius:8px;padding:8px;font-weight:700;font-size:15px;cursor:pointer;color:var(--steel)}
 .seg.four button{flex:1 1 auto;padding:8px 4px;font-size:14px;white-space:nowrap}
@@ -133,7 +137,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      過了 doneDay 那天 → 清單打開時自動 status:'closed'（隱藏）
      已自動結束的任務 → 發布者或 Hub 管理員打開清單時，跳窗詢問是否先下載人員統計，再刪除（可選「先保留」，當天不再問）
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-11-26-7';
+const SEED_VERSION = '2026-11-30-1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -467,27 +471,40 @@ function syncDone(t, rs){
 }
 function renderTask(app){
   const t = S.task; setHeader(t.name, true);
-  let tot = 0, put = 0, flags = 0, ck = 0, ckt = 0, iss = 0;
-  S.rounds.forEach(r => { const s = roundStat(r), c = checkStat(r); tot += s.total; put += s.put; flags += Object.keys(r.flags || {}).length; ck += c.done; ckt += c.total; iss += c.issues; });
+  let tot = 0, put = 0, flags = 0, ck = 0, ckt = 0, iss = 0, pkn = 0, pkt = 0, nDone = 0;
+  S.rounds.forEach(r => { const s = roundStat(r), c = checkStat(r), pk = pickStat(r); tot += s.total; put += s.put; flags += Object.keys(r.flags || {}).length; ck += c.done; ckt += c.total; iss += c.issues;
+    pkn += pk.n; pkt += pk.total; if(waveState(r).key === 'done') nDone++; });
   const ships = taskShips(t, S.rounds), allDone = taskDone(S.rounds).done;
   app.innerHTML = `
     ${allDone && t.status !== 'closed' ? '<div class="banner ok">這個任務全部檢查完成 🎉 明天會自動結束並從清單隱藏；刪除前會詢問發布者是否下載人員統計。</div>' : ''}
-    <div class="card"><div class="muted">${[t.project, t.wh, ships.join('、')].filter(Boolean).map(esc).join('・')}</div>
-      <div>播種 <b>${put}</b>/${tot} 項・檢查 <b>${ck}</b>/${ckt} 籃・${S.rounds.length} 波${flags ? `・<span class="pill warn">${flags} 筆異動</span>` : ''}${iss ? `・<span class="pill warn">${iss} 籃有問題</span>` : ''}</div>
-      <div class="bar"><i style="width:${tot ? put / tot * 100 : 0}%"></i></div>
-      <div class="bar"><i style="width:${ckt ? ck / ckt * 100 : 0}%;background:var(--steel)"></i></div>
-      <div class="row" style="margin-top:10px"><button class="btn ghost small" id="share">分享任務網址</button><button class="btn ghost small" id="staffXls">下載人員統計</button></div></div>
-    <div class="list">${S.rounds.map(r => { const s = roundStat(r), c = checkStat(r), pk = pickStat(r), nf = Object.keys(r.flags || {}).length, ppl = activePeople(r);
-      return `<div class="item ${c.total && c.done === c.total ? 'done' : ''}" data-r="${esc(r.id)}"><div class="main">
-        <div class="t">第 ${r.no} 波${shipOf(r) ? '・' + esc(shipOf(r)) : ''}${r.sheet && r.sheet !== shipOf(r) ? '・' + esc(r.sheet) : ''}　單序 ${r.seqFrom}–${r.seqTo}</div>
-        <div class="s">${(r.orders || []).length} 籃・撿貨 ${pk.n}/${pk.total}・播種 ${s.put}/${s.total}・檢查 ${c.done}/${c.total}${nf ? `・<span class="pill warn">${nf} 異動</span>` : ''}${c.issues ? `・<span class="pill warn">${c.issues} 問題</span>` : ''}</div>
-        ${ppl.length ? `<div class="s">👤 ${esc(ppl.join('、'))}</div>` : ''}
-        <div class="bar"><i style="width:${s.total ? s.put / s.total * 100 : 0}%"></i></div></div></div>`; }).join('')}</div>
-    ${t.createdBy === me.email || me.admin ? `<div class="card" style="margin-top:12px"><button class="btn ghost" id="closeTask">${t.status === 'closed' ? '重新開啟這個任務' : '結束這個任務'}</button>
-      <p class="muted">結束後就不會出現在大家的清單（勾「顯示已結束」仍可查看）。</p>
-      <button class="btn danger" id="delTask" style="margin-top:10px">刪除這個任務</button>
-      <p class="muted">刪除後所有波次、撿貨／播種／檢查紀錄和問題回報都會消失，無法復原；正在用的同事會被帶回任務清單。只有發布的人和 Hub 管理員看得到這兩個按鈕。</p></div>` : ''}`;
+    <div class="card"><div class="row" style="align-items:flex-start"><div><div class="muted">${[t.project, t.wh, ships.join('、')].filter(Boolean).map(esc).join('・')}</div>
+        <div style="font-size:17px">完成 <b>${nDone}</b> / ${S.rounds.length} 波${flags ? `・<span class="pill warn">${flags} 筆異動</span>` : ''}${iss ? `・<span class="pill warn">${iss} 籃有問題</span>` : ''}</div></div>
+        <button class="more" id="taskMore" aria-label="更多功能">⋯</button></div>
+      <div class="stages">${[['撿貨', pkn, pkt], ['播種', put, tot], ['檢查', ck, ckt]].map(([l, a, b]) =>
+        `<span>${l}</span><div class="bar"><i style="width:${b ? a / b * 100 : 0}%${l === '檢查' ? ';background:var(--steel)' : ''}"></i></div><span class="n">${b ? Math.round(a / b * 100) : 0}%</span>`).join('')}</div></div>
+    <div class="list">${S.rounds.map(r => { const w = waveState(r), nf = Object.keys(r.flags || {}).length, ppl = activePeople(r);
+      return `<div class="item ${w.key === 'done' ? 'done' : ''}" data-r="${esc(r.id)}"><div class="main">
+        <div class="t">第 ${r.no} 波${shipOf(r) ? '・' + esc(shipOf(r)) : ''}${r.sheet && r.sheet !== shipOf(r) ? '・' + esc(r.sheet) : ''}</div>
+        <div class="s">單序 ${r.seqFrom}–${r.seqTo}・${(r.orders || []).length} 籃${nf ? `・<span class="pill warn">${nf} 異動</span>` : ''}${w.issues ? `・<span class="pill warn">${w.issues} 問題</span>` : ''}${ppl.length ? `・👤 ${esc(ppl.join('、'))}` : ''}</div>
+        <div class="bar"><i style="width:${w.pct}%"></i></div></div>
+        <span class="pill ${w.cls}" style="flex:none">${w.label}</span></div>`; }).join('')}</div>`;
   app.querySelectorAll('[data-r]').forEach(el => el.onclick = () => openRound(el.dataset.r));
+  $('#taskMore').onclick = () => taskMenu(t);
+}
+/* 任務的「⋯」選單：分享、下載統計、結束、刪除（不常用，收起來免得誤按） */
+function taskMenu(t){
+  const m = $('#modal'), sh = $('#sheet'), mine = t.createdBy === me.email || me.admin; m.hidden = false;
+  sh.innerHTML = `<b style="font-size:18px">${esc(t.name)}</b>
+    <div class="list" style="margin-top:10px">
+      <button class="btn ghost" id="share">分享任務網址</button>
+      <button class="btn ghost" id="staffXls">下載人員統計 Excel</button>
+      ${mine ? `<button class="btn ghost" id="closeTask">${t.status === 'closed' ? '重新開啟這個任務' : '結束這個任務'}</button>
+      <p class="muted" style="margin:0">結束後就不會出現在大家的清單（勾「顯示已結束」仍可查看）。</p>
+      <button class="btn danger" id="delTask">刪除這個任務</button>
+      <p class="muted" style="margin:0">刪除後所有波次、撿貨／播種／檢查紀錄和問題回報都會消失，無法復原。只有發布的人和 Hub 管理員看得到結束與刪除。</p>` : ''}
+      <button class="btn ghost" id="mClose">關閉</button></div>`;
+  const close = () => { m.hidden = true; };
+  $('#mClose').onclick = close;
   $('#staffXls').onclick = async e => { const b = e.target; b.disabled = true; try{ await downloadStaffStats(t, S.rounds); }catch(err){ toast('下載失敗：' + err.message, 5000); } b.disabled = false; };
   $('#share').onclick = async () => {
     const url = location.origin + location.pathname + '?task=' + encodeURIComponent(t.id);
@@ -497,7 +514,7 @@ function renderTask(app){
   const ct = $('#closeTask'); if(ct) ct.onclick = async () => {
     const closing = t.status !== 'closed';
     if(closing && !confirm('確定結束這個任務？')) return;
-    await api.updateTask(t.id, closing ? {status: 'closed'} : {status: 'open', doneDay: null, doneAt: null}); toast(closing ? '已結束' : '已重新開啟');
+    close(); await api.updateTask(t.id, closing ? {status: 'closed'} : {status: 'open', doneDay: null, doneAt: null}); toast(closing ? '已結束' : '已重新開啟');
   };
   const dt = $('#delTask'); if(dt) dt.onclick = async () => {
     const done = S.rounds.reduce((a, r) => a + Object.keys(r.placed || {}).length + Object.keys(r.checked || {}).length, 0);
@@ -507,9 +524,17 @@ function renderTask(app){
     try{
       if(S.unsub){ S.unsub(); S.unsub = null; }   // 先停止監聽，免得刪到一半畫面跳「找不到任務」
       await api.deleteTask(id);
-      toast('已刪除'); openTasks();
-    }catch(e){ toast('刪除失敗：' + e.message, 5000); dt.disabled = false; dt.textContent = '刪除這個任務'; openTask(id); }
+      close(); toast('已刪除'); openTasks();
+    }catch(e){ toast('刪除失敗：' + e.message, 5000); dt.disabled = false; dt.textContent = '刪除這個任務'; close(); openTask(id); }
   };
+}
+/* 每一波目前在哪個階段：完成＞檢查中＞播種中＞撿貨中＞未開始；進度條＝撿貨、播種、檢查三段平均 */
+function waveState(r){
+  const s = roundStat(r), c = checkStat(r), pk = pickStat(r), f = (a, b) => b ? a / b : 0;
+  const pct = Math.round((f(pk.n, pk.total) + f(s.put, s.total) + f(c.done, c.total)) / 3 * 100);
+  const st = c.total && c.done === c.total ? ['done', '✓ 完成', 'ok'] : c.done || (s.total && s.put === s.total) ? ['check', '檢查中', 'pri']
+    : s.put ? ['seed', '播種中', 'pri'] : pk.n ? ['pick', '撿貨中', 'pri'] : ['todo', '未開始', ''];
+  return {key: st[0], label: st[1], cls: st[2], pct, issues: c.issues};
 }
 
 function openRound(rid){
