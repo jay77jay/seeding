@@ -10,7 +10,7 @@
 - `jay77jay/seeding`（`seeding.html` 單一檔案，手機播種頁，線上 https://jay77jay.github.io/seeding/）
 - `jay77jay/order-batcher`（`order-batcher.html` 單一檔案，電腦整單系統）
 - 前一個工作階段的開發分支：`claude/multi-branch-inventory-order-menu-fvwp4u`（已全部合併進 main）。新工作階段請用自己被指定的分支。
-- 版本字串：seeding 用 `SEED_VERSION`（目前 `2026-11-30-7`）；order-batcher 用 `CHANGELOG` 陣列第一筆（目前 `1.38`）。每次改動都要更新。
+- 版本字串：seeding 用 `SEED_VERSION`（目前 `2026-11-30-8`）；order-batcher 用 `CHANGELOG` 陣列第一筆（目前 `1.39`）。每次改動都要更新。
 
 ## 已完成（細節看 PR 和 commit，這裡不重複）
 - order-batcher PR #1、#2：結果分頁分組（v1.36）、發布播種任務必選倉庫（v1.37）、大型專案勾選（v1.38）
@@ -27,7 +27,8 @@
 
 ## 測試方法
 - 如果 CDN（cdnjs / jsdelivr / gstatic）被網路政策擋住：用 Playwright 測時，攔截網址改成本機 npm 套件（`xlsx-js-style`、`qrcodejs`）或空檔案。注意 `page.route` **後註冊的優先**。
-- 示範模式：`seeding.html?demo=1`（`&big=1` 會多一個 14 波的大型專案；`&join=DEMO` 以臨時人員身分進入）。
+- 示範模式：`seeding.html?demo=1`（`&big=1` 會多一個 14 波的大型專案；`&join=DEMO` 以臨時人員身分進入；`&mix=1` 第 1 波混物流）。
+- 畫面自動測試（改完先跑）：`seeding/tests/e2e.cjs`、`order-batcher/tests/e2e.cjs`（後者會順便把發布結果餵進播種頁，需要兩個 repo 放在同一層）、`order-batcher/tests/shipgroup.test.mjs`（物流欄歸類，免瀏覽器）。各 repo 的 `tests/` 裡 `npm i` 安裝本機套件（CDN 被擋時代替），雲端環境 Playwright 已在全域：`NODE_PATH=$(npm root -g) node e2e.cjs`。
 - 規則測試：`seeding/tests/rules.test.mjs`。需要 Firebase 模擬器（需要 Java）：`npm i firebase-tools@13.29.1 @firebase/rules-unit-testing@3.0.4 firebase@10.14.1`，再執行 `npx firebase emulators:exec --only firestore --project demo-seeding "node tests/rules.test.mjs firestore.rules"`。
 
 ## 建議使用的 skills

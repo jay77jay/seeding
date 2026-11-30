@@ -1,0 +1,13 @@
+{
+  "private": true,
+  "description": "E2E 測試用：CDN 被擋時用這些本機套件代替（版本跟頁面引用的一致）",
+  "dependencies": {
+    "firebase": "9.23.0",
+    "jszip": "3.10.1",
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "3.11.174",
+    "qrcodejs": "1.0.0",
+    "xlsx": "0.18.5",
+    "xlsx-js-style": "1.2.0"
+  }
+}
