@@ -110,6 +110,12 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
 .banner.note{background:#fff8d6;border:2px solid var(--tape);color:var(--tape-ink);margin:8px 0 0}
 .lines li.chk{background:#e3ebf3;border-color:var(--steel)}
 .lines li.chk .ck{background:var(--steel);border-color:var(--steel)}
+.lines li .q.multi{color:#c2410c}
+.lines li .q.multi b{display:inline-block;min-width:44px;height:44px;line-height:40px;border:3px solid #ea580c;border-radius:50%;text-align:center;padding:0 4px}
+.lines li .q.multi.ok{color:var(--steel)}
+.lines li .q.multi.ok b{border-color:var(--steel);color:var(--steel)}
+.lines li .qby{display:block;font-size:12px;font-weight:400;color:var(--mute);text-align:right;margin-top:2px}
+.qbig{font-size:88px;font-weight:900;color:#c2410c;text-align:center;line-height:1.1;margin:8px 0}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .chip{border:1px solid var(--line);background:#fff;border-radius:16px;padding:6px 12px;font-size:15px;cursor:pointer}
 .chip.on{background:var(--ink);border-color:var(--ink);color:#fff}
@@ -161,7 +167,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      過了 doneDay 那天 → 清單打開時自動 status:'closed'（隱藏）
      已自動結束的任務 → 發布者或 Hub 管理員打開清單時，跳窗詢問是否先下載人員統計，再刪除（可選「先保留」，當天不再問）
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-11-30-9';
+const SEED_VERSION = '2026-11-30-10';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -1061,19 +1067,28 @@ function renderCheck(app, r){
     + (b.c ? `<p class="muted" style="margin:0 0 6px">核對人：<b>${esc(checkersOf(r, o).join('、'))}</b></p>` : '')
     + `<p class="muted" style="margin:0 0 8px">籃子裡的商品對上一項就點一下劃掉，會用你登入的帳號記錄是誰核對的。</p>
     <ul class="lines">${o.items.map(it => { const ck = (r.checked || {})[pkey(o.slot, it.k)];
-      return `<li class="${ck ? 'put chk' : ''}" data-k="${it.k}"><span class="ck">${ck ? '✓' : ''}</span><span class="n">${esc(it.name)}${it.sku ? `<br><span class="muted">${esc(it.sku)}</span>` : ''}</span><span class="q">×${esc(it.qty)}</span></li>`; }).join('')}</ul>
+      const multi = Number(it.qty) > 1;
+      return `<li class="${ck ? 'put chk' : ''}" data-k="${it.k}"><span class="ck">${ck ? '✓' : ''}</span><span class="n">${esc(it.name)}${it.sku ? `<br><span class="muted">${esc(it.sku)}</span>` : ''}</span>`
+        + (multi ? `<span class="q multi ${ck ? 'ok' : ''}">×<b>${esc(it.qty)}</b>${ck && ck.qty ? `<span class="qby">已數 ${esc(ck.byName || ck.by)}</span>` : ''}</span>` : `<span class="q">×${esc(it.qty)}</span>`) + `</li>`; }).join('')}</ul>
     ` + nav.html
     + `<div style="margin-top:12px">${x ? '<button class="btn" id="solve">問題已解決</button>' : '<button class="btn danger" id="issue">有問題</button>'}</div>`;
-  app.querySelectorAll('.lines li').forEach(el => el.onclick = () => {
-    if(b.cancel) return toast('這張單已取消');
-    const k = pkey(o.slot, el.dataset.k), on = !(r.checked || {})[k];
+  const setChecked = (key, on, extra = {}) => {
+    const k = pkey(o.slot, key);
     buzz(on ? 30 : [20, 40, 20]);
-    const willDone = on && o.items.every(it => String(it.k) === el.dataset.k || (r.checked || {})[pkey(o.slot, it.k)]);
-    api.updateRound(S.taskId, r.id, {[`checked.${k}`]: on ? stamp() : null}).catch(e => toast('儲存失敗：' + e.message, 4000));
+    const willDone = on && o.items.every(it => String(it.k) === String(key) || (r.checked || {})[pkey(o.slot, it.k)]);
+    api.updateRound(S.taskId, r.id, {[`checked.${k}`]: on ? {...stamp(), ...extra} : null}).catch(e => toast('儲存失敗：' + e.message, 4000));
     if(willDone && !x){
       buzz([40, 60, 40]); toast(`${o.slot} 號籃核對完成`);
       api.addLog(S.taskId, {action:'checked', round:r.no, slot:o.slot, seq:o.seq, orderId:o.id}).catch(() => {});   // 異動紀錄：誰在什麼時候核對完哪一籃
     }
+  };
+  app.querySelectorAll('.lines li').forEach(el => el.onclick = () => {
+    if(b.cancel) return toast('這張單已取消');
+    const on = !(r.checked || {})[pkey(o.slot, el.dataset.k)];
+    const it = o.items.find(i => String(i.k) === el.dataset.k);
+    // v2026-11-30-10 多件（數量 ≥2）：跟紙本圈數量一樣，要先確認數過才打勾，並記錄確認的件數
+    if(on && it && Number(it.qty) > 1) return openQtySheet(r, o, it, () => setChecked(el.dataset.k, true, {qty: Number(it.qty)}));
+    setChecked(el.dataset.k, on);
   });
   const ib = $('#issue'); if(ib) ib.onclick = () => openIssueSheet(r, o);
   const sb = $('#solve'); if(sb) sb.onclick = async () => {
@@ -1085,13 +1100,27 @@ function renderCheck(app, r){
   $('#findBtn').onclick = () => openFindSheet();
   bindNav(nav);
 }
-function openIssueSheet(r, o){
+function openQtySheet(r, o, it, onOk){
+  const m = $('#modal'), sh = $('#sheet'); m.hidden = false;
+  sh.innerHTML = `<div class="row" style="margin-bottom:6px"><b style="font-size:18px">${o.slot} 號籃・數量確認</b><button class="btn ghost small" id="mClose" style="flex:none">關閉</button></div>
+    <div style="font-size:18px;text-align:center">${esc(it.name)}${it.sku ? `<br><span class="muted">${esc(it.sku)}</span>` : ''}</div>
+    <div class="qbig">${esc(it.qty)} 件</div>
+    <p style="text-align:center;margin:0 0 12px;font-size:17px">這項要 <b>${esc(it.qty)}</b> 件，數過了嗎？</p>
+    <button class="btn" id="qOk" style="background:var(--steel);color:#fff">數過了，${esc(it.qty)} 件</button>
+    <button class="btn danger" id="qBad" style="margin-top:10px">數量不對</button>`;
+  $('#qOk').onclick = () => { m.hidden = true; onOk(); };
+  $('#qBad').onclick = () => openIssueSheet(r, o, {type:'short', note:`${it.name} 應 ${it.qty} 件，實際 `});
+  $('#mClose').onclick = () => { m.hidden = true; };
+}
+function openIssueSheet(r, o, preset = {}){
   const m = $('#modal'), sh = $('#sheet'); m.hidden = false;
   sh.innerHTML = `<div class="row" style="margin-bottom:10px"><b style="font-size:18px">${o.slot} 號籃有問題</b><button class="btn ghost small" id="mClose" style="flex:none">關閉</button></div>
     <div class="seg" id="itype">${Object.entries(ISSUE).map(([k, v], i) => `<button data-t="${k}" class="${i ? '' : 'on'}">${v}</button>`).join('')}</div>
-    <input class="search" id="inote" placeholder="說明（例如：少一條毛巾）" autocomplete="off">
+    <input class="search" id="inote" placeholder="說明（例如：少一條毛巾）" autocomplete="off" value="${esc(preset.note || '')}">
     <button class="btn danger" id="isave" style="margin-top:10px">標記有問題</button>`;
-  let type = 'short';
+  let type = preset.type || 'short';
+  sh.querySelectorAll('#itype button').forEach(bt => bt.classList.toggle('on', bt.dataset.t === type));
+  if(preset.note){ const n = $('#inote'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }
   sh.querySelectorAll('#itype button').forEach(bt => bt.onclick = () => { type = bt.dataset.t; sh.querySelectorAll('#itype button').forEach(x => x.classList.toggle('on', x === bt)); });
   $('#isave').onclick = async () => {
     const note = $('#inote').value.trim();
@@ -1251,15 +1280,15 @@ async function downloadStaffStats(t, rounds){
   await loadXlsx();
   const P = new Map();   // email → 統計
   const person = v => { const k = v.by || '?'; if(!P.has(k)) P.set(k, {name: v.byName || k, email: k, pick: 0, placeN: 0, placeQ: 0, check: 0, issue: 0, first: Infinity, last: 0}); const x = P.get(k); x.first = Math.min(x.first, v.at || Infinity); x.last = Math.max(x.last, v.at || 0); return x; };
-  const baskets = [['波', '物流', '籃號', '位置', '單序', '訂單編號', '收件人', '狀態', '播種人', '核對人', '核對完成時間', '問題', '問題回報人']];
+  const baskets = [['波', '物流', '籃號', '位置', '單序', '訂單編號', '收件人', '狀態', '播種人', '核對人', '核對完成時間', '問題', '問題回報人', '多件數量確認']];
   const picks = [['波', '物流', '商品', 'SKU', '撿貨人', '時間']];
   rounds.forEach(r => {
     Object.values(r.picked || {}).forEach(v => { person(v).pick++; picks.push([r.no, shipLabel(r), v.item || '', '', v.byName || v.by, fullTime(v.at)]); });
     (r.orders || []).forEach(o => {
-      const placers = new Map(), checks = [];
+      const placers = new Map(), checks = [], qtyOk = [];
       o.items.forEach(it => {
         const pv = (r.placed || {})[pkey(o.slot, it.k)]; if(pv){ const x = person(pv); x.placeN++; x.placeQ += Number(it.qty) || 0; placers.set(pv.by, pv.byName || pv.by); }
-        const cv = (r.checked || {})[pkey(o.slot, it.k)]; if(cv){ person(cv); checks.push(cv); }
+        const cv = (r.checked || {})[pkey(o.slot, it.k)]; if(cv){ person(cv); checks.push(cv); if(cv.qty) qtyOk.push(`${it.name}×${cv.qty}（${cv.byName || cv.by} ${fullTime(cv.at)}）`); }
       });
       const b = basketCheck(r, o), iss = issueOf(r, o.slot);
       if(iss) person(iss).issue++;
@@ -1268,7 +1297,7 @@ async function downloadStaffStats(t, rounds){
       if(b.done && !b.cancel && lastC) P.get(lastC.by).check++;   // 一籃算給最後核對完的人
       baskets.push([r.no, shipO(r, o), o.slot, posText(o.slot), o.seq, o.id, o.name,
         b.cancel ? '取消' : iss ? '有問題' : b.done ? '可包裝' : b.c ? '檢查中' : '未檢查', [...placers.values()].join('、'), checkersOf(r, o).join('、'),
-        b.done && lastC ? fullTime(lastC.at) : '', iss ? `${ISSUE[iss.type] || iss.type}${iss.note ? '：' + iss.note : ''}` : '', iss ? (iss.byName || iss.by) : '']);
+        b.done && lastC ? fullTime(lastC.at) : '', iss ? `${ISSUE[iss.type] || iss.type}${iss.note ? '：' + iss.note : ''}` : '', iss ? (iss.byName || iss.by) : '', qtyOk.join('；')]);
     });
   });
   // 撿貨明細補 SKU（picked 只記商品名稱）
@@ -1279,7 +1308,7 @@ async function downloadStaffStats(t, rounds){
     people.push([x.name, x.email, x.pick, x.placeN, x.placeQ, x.check, x.issue, fullTime(x.first === Infinity ? 0 : x.first), fullTime(x.last)]));
   const wb = XLSX.utils.book_new(), add = (aoa, name, w) => { const ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = w.map(n => ({wch: n})); XLSX.utils.book_append_sheet(wb, ws, name); };
   add(people, '人員統計', [12, 26, 12, 10, 10, 10, 14, 17, 17]);
-  add(baskets, '籃子明細', [5, 8, 6, 18, 6, 18, 10, 8, 14, 14, 17, 24, 10]);
+  add(baskets, '籃子明細', [5, 8, 6, 18, 6, 18, 10, 8, 14, 14, 17, 24, 10, 50]);
   add(picks, '撿貨明細', [5, 8, 30, 18, 12, 17]);
   XLSX.writeFile(wb, `${String(t.name || '播種任務').replace(/[\\/:*?"<>|]/g, '-')}_人員統計_${todayTW()}.xlsx`);
   toast('已下載人員統計');
