@@ -154,7 +154,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      過了 doneDay 那天 → 清單打開時自動 status:'closed'（隱藏）
      已自動結束的任務 → 發布者或 Hub 管理員打開清單時，跳窗詢問是否先下載人員統計，再刪除（可選「先保留」，當天不再問）
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-11-30-5';
+const SEED_VERSION = '2026-11-30-6';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -562,7 +562,7 @@ function renderTasks(app){
     <div class="card row"><div><div class="muted">${esc(me.name)}（${esc(me.email)}）</div>
       <div style="font-size:17px">📍 <b>${me.wh ? esc(me.wh) : '未選倉庫'}</b>${me.warehouses.length > 1 ? ' <button class="btn ghost small" id="swWh" style="display:inline-block;width:auto;padding:2px 10px;font-size:13px">切換</button>' : ''}</div></div>
       <button class="btn ghost small" id="logout" style="flex:none">登出</button></div>
-    ${me.locMgr && me.wh ? `<button class="btn ghost" id="locMgr" style="margin-bottom:10px">📍 ${esc(me.wh)}位置管理${S.loc.wh === me.wh && S.loc.fix.size ? `（${S.loc.fix.size} 筆待修正）` : ''}</button>` : ''}
+    ${me.locMgr && me.wh ? `<button class="btn ghost" id="locMgr" style="margin-bottom:10px">📦 ${esc(me.wh)}商品位置管理${S.loc.wh === me.wh && S.loc.fix.size ? `（${S.loc.fix.size} 筆待修正）` : ''}</button>` : ''}
     ${nBig ? `<div class="seg"><button data-lt="daily" class="${tab === 'daily' ? 'on' : ''}">日常出貨（${open.length - nBig}）</button><button data-lt="big" class="${tab === 'big' ? 'on' : ''}">大型專案（${nBig}）</button></div>` : ''}
     <div class="list">${list.map(t => { const asg = (t.assignees || []).includes(me.email), ships = taskShips(t, []);
       return `
@@ -1111,7 +1111,7 @@ function openFindSheet(){
   draw(); $('#fq').focus();
 }
 
-/* ================= 位置管理（Hub 管理員與 locAdmins）=================
+/* ================= 商品位置管理（Hub 管理員與 locAdmins）=================
    上傳 SG 庫存匯出檔（欄位：客戶、庫存SKU、倉庫、貨架；名稱有點不同也找得到）：檔案裡有的「倉庫＋客戶」整份換新，沒有的不動。
    現場修正清單：下載 Excel 去改 SG，改好勾「已在 SG 修正」。 */
 function openLocs(){
@@ -1121,12 +1121,12 @@ function openLocs(){
   api.listFixes(me.wh).then(fs => { S.locFixAll = fs; if(S.view === 'locs') render(); }).catch(e => { S.locFixAll = []; toast('讀取修正清單失敗：' + e.message, 5000); });
 }
 function renderLocs(app){
-  setHeader('位置管理', true);
+  setHeader("商品位置管理", true);
   const L = S.loc, fixes = (S.locFixAll || []).map(f => L.fix.has(f.sku) && L.fix.get(f.sku).id === f.id ? f : f.status === 'open' ? {...f, status: 'replaced'} : f);
   const open = fixes.filter(f => f.status === 'open'), recent = fixes.filter(f => f.status === 'fixed').slice(0, 30);
   const groups = [...L.groups].sort((a, b) => coll.compare(a.client, b.client));
   app.innerHTML = `
-    <div class="card"><b style="font-size:17px">📍 ${esc(me.wh)}位置表</b>
+    <div class="card"><b style="font-size:17px">📦 ${esc(me.wh)}商品位置表</b>
       <p class="muted" style="margin:4px 0 8px">上傳 SG 的庫存匯出檔（要有「客戶」「庫存SKU」「倉庫」「貨架」欄）。檔案裡有的客戶整份換新，沒出現的客戶不變；現場修正過、還沒在 SG 改好的位置不會被蓋掉。</p>
       ${groups.length ? `<table class="lt"><tr><th>客戶</th><th>SKU 數</th><th>更新</th></tr>${groups.map(g => `<tr><td>${esc(g.client)}</td><td>${fmtN(g.count || 0)}</td><td>${fullTime(g.updatedAt)}<br><span class="muted">${esc(g.updatedByName || g.updatedBy || '')}</span></td></tr>`).join('')}</table>` : '<p class="muted">還沒有上傳位置表。</p>'}
       <label class="btn sec" style="margin-top:10px">上傳 SG 庫存匯出檔<input type="file" id="locFile" accept=".xlsx,.xls,.csv" hidden></label>
