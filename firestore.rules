@@ -1,0 +1,84 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===== 身分判斷 =====
+    // 正職：用 Google 帳號登入（不是匿名）。Hub 各系統原本的權限完全不變。
+    function isStaff() {
+      return request.auth != null && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+    // 匿名登入（播種臨時人員掃 QR Code 進來的）
+    function isAnon() {
+      return request.auth != null && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+    function invite(code) {
+      return get(/databases/$(database)/documents/seeding_invites/$(code)).data;
+    }
+    function guestPath() {
+      return /databases/$(database)/documents/seeding_guests/$(request.auth.uid);
+    }
+    // 臨時人員：已經用邀請碼報到，而且那個邀請碼還沒停用（停用後立刻失去所有權限）
+    function isGuest() {
+      return isAnon() && exists(guestPath()) && invite(get(guestPath()).data.code).active == true;
+    }
+    function guestTask() {
+      return get(guestPath()).data.taskId;
+    }
+    function guestWh() {
+      return get(/databases/$(database)/documents/seeding_tasks/$(guestTask())).data.wh;
+    }
+
+    // ===== 預設：正職登入才能讀寫（原本是「有登入就可以」，現在排除匿名身分）=====
+    match /{document=**} {
+      allow read, write: if isStaff();
+    }
+
+    // 外部訪客可查詢空櫃（原本的規則，不變）
+    match /storage_units/{unitId} {
+      allow read: if true;
+    }
+
+    // 外部訪客可送出預約申請（原本的規則，不變）
+    match /storage_bookings/{bookingId} {
+      allow create: if request.resource.data.keys().hasAll([
+        'unitId', 'name', 'phone', 'email', 'startDate'
+      ]);
+    }
+
+    // ===== 播種臨時人員（只增加，不影響上面的規則）=====
+    // 邀請碼：只能用完整的碼讀一筆，不能列出全部
+    match /seeding_invites/{code} {
+      allow get: if isAnon();
+    }
+    // 報到：只能建立自己的那一筆，只能填任務、邀請碼、姓名、時間，而且邀請碼必須有效、屬於那個任務
+    match /seeding_guests/{uid} {
+      allow get: if isAnon() && request.auth.uid == uid;
+      allow create: if isAnon() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['taskId', 'code', 'name', 'at'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 20
+        && invite(request.resource.data.code).active == true
+        && invite(request.resource.data.code).taskId == request.resource.data.taskId;
+    }
+    // 被邀請的那一個任務：可以看；每一波只能更新撿貨／播種／檢查／負責人／問題回報（不能取消、標優先、結束或刪除任務）
+    match /seeding_tasks/{taskId} {
+      allow get: if isGuest() && guestTask() == taskId;
+      match /rounds/{rid} {
+        allow read: if isGuest() && guestTask() == taskId;
+        allow update: if isGuest() && guestTask() == taskId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['picked', 'placed', 'checked', 'owners', 'issues']);
+      }
+      match /log/{logId} {
+        allow create: if isGuest() && guestTask() == taskId;
+      }
+    }
+    // 商品位置：只能看那個任務所在倉庫的；可以回報「位置不對」
+    match /seeding_locations/{id} {
+      allow read: if isGuest() && resource.data.wh == guestWh();
+    }
+    match /seeding_loc_fixes/{id} {
+      allow read: if isGuest() && resource.data.wh == guestWh();
+      allow create: if isGuest() && request.resource.data.wh == guestWh() && request.resource.data.status == 'open';
+    }
+  }
+}
