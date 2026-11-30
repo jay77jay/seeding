@@ -146,15 +146,17 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      seeding_guests/{匿名 uid}           臨時人員報到：taskId、code、name、at（不需要 Google 帳號、不進 Hub）
                                         權限都寫在 firestore.rules：臨時人員只能看被邀請的任務、記錄撿貨／播種／檢查／問題，不能取消、標優先、結束或刪除
      seeding_settings/config            locAdmins[]：除了 Hub 管理員，還可以上傳位置表、處理修正清單的人
+     hub_user_prefs/{email 小寫}         Hub 各系統共用的個人偏好（v2026-11-30-8）：wh（目前在哪個倉）、at、by（哪個系統改的）
+                                        給 Hub 之後接：Hub 登入選倉時寫這份，播種頁會自動跟著換；播種頁按「切換」也會寫這份
    籃號：A 面 1～25、B 面 26～50，每面 5 層 × 5 格，從最上層左邊開始往右、再往下。
-   任務清單：只列「目前選的倉庫」（登入後選，只能選 hub_settings/users.warehouses 裡的）的任務，點進去就加入；被指派只是標記，別的倉的任務網址要先切換倉庫。
+   任務清單：只列「目前選的倉庫」（存在雲端 hub_user_prefs，只能選 hub_settings/users.warehouses 裡的）的任務，點進去就加入；被指派只是標記，別的倉的任務網址要先切換倉庫。
    拿到任務網址（?task=）的 Hub 使用者也能加入（沒有 wh 的舊任務靠這個）。
    完成與自動清理（v2026-11-26-7）：
      任務裡每一波都檢查完（沒有問題籃）→ 有人開著任務頁時寫入 doneDay（台灣日期 YYYYMMDD）、doneAt，清單顯示「已完成」
      過了 doneDay 那天 → 清單打開時自動 status:'closed'（隱藏）
      已自動結束的任務 → 發布者或 Hub 管理員打開清單時，跳窗詢問是否先下載人員統計，再刪除（可選「先保留」，當天不再問）
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-11-30-7';
+const SEED_VERSION = '2026-11-30-8';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -243,6 +245,10 @@ function fireApi(){
     updateFix(id, patch){ return db.collection('seeding_loc_fixes').doc(id).update(patch); },
     async listFixes(wh){ const qs = await db.collection('seeding_loc_fixes').where('wh', '==', wh).get(); return qs.docs.map(d => ({id: d.id, ...d.data()})).sort((a, b) => b.at - a.at); },
     async getSettings(){ const d = await db.collection('seeding_settings').doc('config').get(); return d.exists ? d.data() : {}; },
+    // ---- 目前倉庫（v2026-11-30-8，Hub 共用的 hub_user_prefs/{email}）
+    async getWhPref(email){ const d = await db.collection('hub_user_prefs').doc(email).get(); return d.exists ? (d.data().wh || '') : ''; },
+    setWhPref(email, wh){ return db.collection('hub_user_prefs').doc(email).set({wh, at: Date.now(), by: 'seeding'}, {merge: true}); },
+    watchWhPref(email, cb){ return db.collection('hub_user_prefs').doc(email).onSnapshot(d => cb(d.exists ? (d.data().wh || '') : ''), () => {}); },
     // ---- 臨時人員（v2026-11-30-5）
     signInGuest(){ return auth.signInAnonymously(); },
     async getInvite(code){ const d = await db.collection('seeding_invites').doc(code).get(); return d.exists ? d.data() : null; },
@@ -291,7 +297,9 @@ function demoApi(){
   const joinDemo = new URLSearchParams(location.search).get('join');
   const subs = new Set(); const emit = () => subs.forEach(f => f());
   const setPath = (obj, path, v) => { const ks = path.split('.'); let o = obj; ks.slice(0,-1).forEach(k => o = o[k] = o[k] || {}); if(v === null) delete o[ks.at(-1)]; else o[ks.at(-1)] = v; };
-  window.__demo = {task, rounds, emit};
+  const prefs = {}, prefSubs = new Set();
+  const setPref = (email, wh) => { prefs[email] = wh; prefSubs.forEach(f => f()); };
+  window.__demo = {task, rounds, emit, setPref};   // __demo.setPref('me@test', '東門倉') 模擬在 Hub 換倉
   return {
     onAuth(cb){ authCb = cb; setTimeout(() => cb(joinDemo ? guestUser : {email:'me@test', displayName:'測試員'}), 0); },
     login(){}, async logout(){ if(joinDemo){ guestUser = null; authCb(null); return; } location.reload(); },
@@ -318,6 +326,9 @@ function demoApi(){
     async setInviteActive(code, on){ invites[code].active = on; emit(); },
     async listGuests(taskId){ return Object.entries(guests).filter(([, g]) => g.taskId === taskId).map(([uid, g]) => ({uid, ...g})); },
     async setSettings(patch){ settings = {...settings, ...patch}; },
+    async getWhPref(email){ return prefs[email] || ''; },
+    async setWhPref(email, wh){ setPref(email, wh); },
+    watchWhPref(email, cb){ const f = () => cb(prefs[email] || ''); prefSubs.add(f); f(); return () => prefSubs.delete(f); },
   };
 }
 
@@ -507,6 +518,8 @@ function renderLogin(msg = ''){
 function openTasks(){
   if(S.unsub){ S.unsub(); S.unsub = null; }
   S.view = 'tasks'; S.taskId = null; S.task = null; S.rounds = []; S.rid = null;
+  if(S.pendingWh && me.warehouses.includes(S.pendingWh) && S.pendingWh !== me.wh) setWh(S.pendingWh, false);
+  S.pendingWh = null;
   const u = new URL(location.href); u.searchParams.delete('task'); history.replaceState(null, '', u);
   if(!S.unsubTasks) S.unsubTasks = api.watchTasks(ts => { S.tasks = ts; autoCloseDone(ts); if(S.view === 'tasks'){ render(); askCleanup(); } });
   render(); askCleanup();
@@ -588,7 +601,8 @@ const isBig = t => t.big !== undefined ? !!t.big : (t.rounds || 0) > BIG_ROUNDS;
 /* ================= 倉庫（分店）=================
    v2026-11-30-2：登入後選「今天在哪個倉」（只能選 Hub 帳號勾的倉庫），只看那個倉的任務；手機記住上次選的。
    被指派、拿到網址都不再是例外：別的倉的任務要先切換（帳號有那個倉才行）。這是畫面上的區隔，不是資料庫權限。
-   之後 Hub 登入會選倉別，再改成讀 Hub 的選擇。 */
+   v2026-11-30-8：選擇存在雲端 hub_user_prefs/{email}（換手機也跟著走），Hub 之後登入選倉時寫同一份；手機上的 seedWh 只是讀不到雲端時的備用。
+   別的系統改了倉庫：在任務清單／位置頁 → 馬上換；正在任務裡 → 不打斷，回清單才換（不然會被「要先切換倉庫」擋住）。 */
 const LS_WH = 'seedWh';
 function taskAccess(t){
   if(me.guest) return t.id === me.guestTask ? 'ok' : 'deny';
@@ -596,10 +610,18 @@ function taskAccess(t){
   if(t.wh === me.wh) return 'ok';
   return me.warehouses.includes(t.wh) ? 'switch' : 'deny';
 }
-function setWh(w){
+function setWh(w, save = true){
   me.wh = w; try{ localStorage.setItem(LS_WH, w); }catch(e){}
+  S.pendingWh = null;
+  if(save) api.setWhPref(me.email, w).catch(e => toast('倉庫選擇沒有存到雲端：' + e.message, 4000));
   if(S.unsubTasks){ S.unsubTasks(); S.unsubTasks = null; }   // 換倉庫要重新查任務
   S.tasks = [];
+}
+function applyRemoteWh(w){
+  if(!me || me.guest || !w || !me.warehouses.includes(w)) return;
+  if(w === me.wh){ S.pendingWh = null; return; }
+  if(S.view === 'tasks' || S.view === 'locs'){ setWh(w, false); openTasks(); toast(`倉庫已切換為「${w}」`, 4000); }
+  else if(S.view !== 'login'){ S.pendingWh = w; toast(`倉庫已切換為「${w}」，回到任務清單後生效`, 4000); }
 }
 function chooseWh(next){
   S.view = 'login'; setHeader('選擇倉庫', false);
@@ -1295,7 +1317,7 @@ api.onAuth(async (user, err) => {
   const joinCode = new URLSearchParams(location.search).get('join');
   if(joinCode && !(user && !user.isAnonymous)){ if(user) return guestEnter(user, joinCode); if(S.unsub){ S.unsub(); S.unsub = null; } me = null; return guestStart(joinCode); }
   if(user && user.isAnonymous){ await api.logout(); return; }   // 沒有報到網址的匿名身分（例如臨時人員之後直接開首頁）：登出，回登入畫面
-  if(!user){ if(S.unsub) S.unsub(); if(S.unsubTasks) S.unsubTasks(); S.unsub = S.unsubTasks = null; me = null; renderLogin(); return; }
+  if(!user){ if(S.unsub) S.unsub(); if(S.unsubTasks) S.unsubTasks(); if(S.unsubPref) S.unsubPref(); S.unsub = S.unsubTasks = S.unsubPref = null; me = null; renderLogin(); return; }
   try{
     const pf = await api.profile(user);
     if(!pf.ok || pf.blocked){ renderLogin(`${user.email} 沒有使用權限，請聯絡管理員到 Hub 加入帳號。`); return; }
@@ -1304,8 +1326,14 @@ api.onAuth(async (user, err) => {
   try{ const st = await api.getSettings(); me.locMgr = me.admin || (st.locAdmins || []).map(x => String(x).toLowerCase()).includes(me.email); me.locAdmins = st.locAdmins || []; }
   catch(e){ me.locMgr = me.admin; me.locAdmins = []; }
   if(!me.warehouses.length && !me.admin){ renderLogin(`${me.email} 的 Hub 帳號還沒有設定倉庫，請聯絡管理員到 Hub 勾選你所屬的倉庫。`); return; }
+  // 雲端的選擇優先；讀不到（網路慢、離線）4 秒後改用這支手機上次的選擇，不卡住
+  let cloud = null; try{ cloud = await Promise.race([api.getWhPref(me.email), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 4000))]); }catch(e){ cloud = null; }
   let saved = ''; try{ saved = localStorage.getItem(LS_WH) || ''; }catch(e){}
-  me.wh = me.warehouses.includes(saved) ? saved : me.warehouses.length === 1 ? me.warehouses[0] : '';
+  if(cloud && me.warehouses.includes(cloud)){ me.wh = cloud; try{ localStorage.setItem(LS_WH, cloud); }catch(e){} }
+  else me.wh = me.warehouses.includes(saved) ? saved : me.warehouses.length === 1 ? me.warehouses[0] : '';
+  if(cloud === '' && me.wh) api.setWhPref(me.email, me.wh).catch(() => {});   // 雲端還沒有紀錄：把這支手機的選擇存上去（舊使用者不用重選）
+  if(S.unsubPref) S.unsubPref();
+  S.unsubPref = api.watchWhPref(me.email, applyRemoteWh);
   const want = new URLSearchParams(location.search).get('task');
   const go = () => want ? openTask(want) : openTasks();
   if(!me.wh && me.warehouses.length) chooseWh(go); else go();
