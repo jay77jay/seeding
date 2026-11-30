@@ -7,5 +7,7 @@ EZFUN 倉庫散單播種用的手機頁。任務由整單系統 order-batcher �
 - 倉庫：登入後選「今天在哪個倉」（Hub 帳號勾的倉庫），只看那個倉的任務。
 - 大型專案：order-batcher 發布時勾選（超過 10 波預設），播種頁另外放在「大型專案」分頁。
 - 商品位置：任務清單的「位置管理」上傳 SG 庫存匯出檔（Hub 管理員與名單內的人）；撿貨依位置排序，同事可按「位置不對」修正，主管在修正清單結案。
-- `?demo=1`：假資料測試模式，不連資料庫（`&big=1` 多一個大型專案）。
+- 臨時人員：任務「⋯」→「臨時人員 QR Code」，臨時人員掃描後輸入姓名就能加入（匿名登入，不需要 Google 帳號、不進 Hub），只能操作這個任務；停用 QR Code 或結束任務後立刻失效。
+- 資料庫規則：`firestore.rules`（要貼到 Firebase 後台 Firestore → 規則）。改規則前先跑測試：`tests/rules.test.mjs`（需要 Firebase 模擬器，`npx firebase emulators:exec --only firestore "node tests/rules.test.mjs firestore.rules"`）。
+- `?demo=1`：假資料測試模式，不連資料庫（`&big=1` 多一個大型專案；`&join=DEMO` 以臨時人員身分進入）。
 - 版本字串在 `seeding.html` 的 `SEED_VERSION`。

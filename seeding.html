@@ -142,6 +142,9 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      seeding_locations/{倉庫__客戶}      商品位置表（從 SG 庫存匯出檔上傳）：wh、client、skus[]、locs[]（同索引對應）、count、updatedAt/By；上傳時檔案裡有的客戶整份換新
      seeding_loc_fixes/{auto}           現場位置修正：wh、sku、name、oldLoc、newLoc、status(open|fixed|replaced)、by/byName/at、taskId/taskName、fixedBy/fixedByName/fixedAt
                                         open 的修正優先於位置表；主管在 SG 改好後勾「已在 SG 修正」，或之後上傳的位置檔已是新位置時自動結案
+     seeding_invites/{邀請碼}            臨時人員 QR Code：taskId、taskName、wh、active、createdBy/ByName、at；停用＝active false（臨時人員立刻失去權限）
+     seeding_guests/{匿名 uid}           臨時人員報到：taskId、code、name、at（不需要 Google 帳號、不進 Hub）
+                                        權限都寫在 firestore.rules：臨時人員只能看被邀請的任務、記錄撿貨／播種／檢查／問題，不能取消、標優先、結束或刪除
      seeding_settings/config            locAdmins[]：除了 Hub 管理員，還可以上傳位置表、處理修正清單的人
    籃號：A 面 1～25、B 面 26～50，每面 5 層 × 5 格，從最上層左邊開始往右、再往下。
    任務清單：只列「目前選的倉庫」（登入後選，只能選 hub_settings/users.warehouses 裡的）的任務，點進去就加入；被指派只是標記，別的倉的任務網址要先切換倉庫。
@@ -151,7 +154,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      過了 doneDay 那天 → 清單打開時自動 status:'closed'（隱藏）
      已自動結束的任務 → 發布者或 Hub 管理員打開清單時，跳窗詢問是否先下載人員統計，再刪除（可選「先保留」，當天不再問）
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-11-30-4';
+const SEED_VERSION = '2026-11-30-5';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -216,8 +219,9 @@ function fireApi(){
     watchTask(id, cb){
       let task = null, rounds = [], gotT = false, gotR = false;
       const push = () => gotT && (gotR || !task) && cb(task, rounds);
-      const u1 = T(id).onSnapshot(d => { gotT = true; task = d.exists ? {id:d.id, ...d.data()} : null; push(); }, e => toast('讀取失敗：' + e.message, 5000));
-      const u2 = T(id).collection('rounds').onSnapshot(qs => { gotR = true; rounds = qs.docs.map(d => ({id:d.id, ...d.data()})).sort((a,b) => a.no - b.no); push(); }, e => toast('讀取失敗：' + e.message, 5000));
+      const fail = e => (me && me.guest && e.code === 'permission-denied') ? guestStopped() : toast('讀取失敗：' + e.message, 5000);
+      const u1 = T(id).onSnapshot(d => { gotT = true; task = d.exists ? {id:d.id, ...d.data()} : null; push(); }, fail);
+      const u2 = T(id).collection('rounds').onSnapshot(qs => { gotR = true; rounds = qs.docs.map(d => ({id:d.id, ...d.data()})).sort((a,b) => a.no - b.no); push(); }, fail);
       return () => { u1(); u2(); };
     },
     join(taskId){ return T(taskId).update({members: FV.arrayUnion(me.email), [`memberNames.${hk(me.email)}`]: me.name}); },
@@ -239,6 +243,14 @@ function fireApi(){
     updateFix(id, patch){ return db.collection('seeding_loc_fixes').doc(id).update(patch); },
     async listFixes(wh){ const qs = await db.collection('seeding_loc_fixes').where('wh', '==', wh).get(); return qs.docs.map(d => ({id: d.id, ...d.data()})).sort((a, b) => b.at - a.at); },
     async getSettings(){ const d = await db.collection('seeding_settings').doc('config').get(); return d.exists ? d.data() : {}; },
+    // ---- 臨時人員（v2026-11-30-5）
+    signInGuest(){ return auth.signInAnonymously(); },
+    async getInvite(code){ const d = await db.collection('seeding_invites').doc(code).get(); return d.exists ? d.data() : null; },
+    async getGuest(uid){ const d = await db.collection('seeding_guests').doc(uid).get(); return d.exists ? d.data() : null; },
+    createGuest(uid, x){ return db.collection('seeding_guests').doc(uid).set(x); },
+    async createInvite(t){ const code = randCode(); await db.collection('seeding_invites').doc(code).set({taskId: t.id, taskName: t.name || '', wh: t.wh || '', active: true, createdBy: me.email, createdByName: me.name, at: Date.now()}); await T(t.id).update({guestCode: code}); return code; },
+    setInviteActive(code, on){ return db.collection('seeding_invites').doc(code).update({active: on, [on ? 'reopenedAt' : 'stoppedAt']: Date.now(), [on ? 'reopenedBy' : 'stoppedBy']: me.email}); },
+    async listGuests(taskId){ const qs = await db.collection('seeding_guests').where('taskId', '==', taskId).get(); return qs.docs.map(d => ({uid: d.id, ...d.data()})).sort((a, b) => a.at - b.at); },
     setSettings(patch){ return db.collection('seeding_settings').doc('config').set(patch, {merge: true}); },
     async getRounds(taskId){ const qs = await T(taskId).collection('rounds').get(); return qs.docs.map(d => ({id:d.id, ...d.data()})).sort((a,b) => a.no - b.no); },
     addLog(taskId, x){ return T(taskId).collection('log').add({...x, at: Date.now(), by: me.email, byName: me.name}); },
@@ -273,12 +285,16 @@ function demoApi(){
   const demoLocs = ['A142', 'C435上', 'A151', 'B241下', '馥芙區', '', 'A142、B214', 'E341', '', 'D223', 'B2走道', 'C435下'];
   const locDocs = new Map([['汐止倉__示範客戶', {wh:'汐止倉', client:'示範客戶', skus: demoLocs.map((_, i) => 'SKU-' + i).filter((_, i) => demoLocs[i]), locs: demoLocs.filter(Boolean), count: demoLocs.filter(Boolean).length, updatedAt: Date.now() - 864e5, updatedBy:'boss@test', updatedByName:'主管'}]]);
   const fixes = []; let settings = {locAdmins: []};
+  // 臨時人員示範：?demo=1&join=DEMO 以臨時人員身分進入示範任務
+  const invites = {DEMO: {taskId: 'demo', taskName: task.name, wh: task.wh, active: true, at: Date.now()}}, guests = {};
+  let guestUser = null, authCb = () => {};
+  const joinDemo = new URLSearchParams(location.search).get('join');
   const subs = new Set(); const emit = () => subs.forEach(f => f());
   const setPath = (obj, path, v) => { const ks = path.split('.'); let o = obj; ks.slice(0,-1).forEach(k => o = o[k] = o[k] || {}); if(v === null) delete o[ks.at(-1)]; else o[ks.at(-1)] = v; };
   window.__demo = {task, rounds, emit};
   return {
-    onAuth(cb){ setTimeout(() => cb({email:'me@test', displayName:'測試員'}), 0); },
-    login(){}, logout(){ location.reload(); },
+    onAuth(cb){ authCb = cb; setTimeout(() => cb(joinDemo ? guestUser : {email:'me@test', displayName:'測試員'}), 0); },
+    login(){}, async logout(){ if(joinDemo){ guestUser = null; authCb(null); return; } location.reload(); },
     async profile(){ return {ok:true, blocked:false, admin:true, name:'測試員', warehouses:['汐止倉', '東門倉']}; },
     watchTasks(cb){ const f = () => cb([task, ...(bigDemo ? [bigTask] : [])].filter(t => !t.deleted)); subs.add(f); f(); return () => subs.delete(f); },
     watchTask(id, cb){ const f = () => { const [t, rs] = pick(id); cb(t.deleted ? null : {...t}, rs.map(r => JSON.parse(JSON.stringify(r)))); }; subs.add(f); f(); return () => subs.delete(f); },
@@ -294,6 +310,13 @@ function demoApi(){
     async updateFix(id, patch){ Object.assign(fixes.find(x => x.id === id), patch); emit(); },
     async listFixes(wh){ return fixes.filter(x => x.wh === wh).map(x => ({...x})).sort((a, b) => b.at - a.at); },
     async getSettings(){ return {...settings}; },
+    async signInGuest(){ guestUser = {uid: 'g' + Date.now(), isAnonymous: true}; authCb(guestUser); },
+    async getInvite(code){ return invites[code] ? {...invites[code]} : null; },
+    async getGuest(uid){ return guests[uid] ? {...guests[uid]} : null; },
+    async createGuest(uid, x){ guests[uid] = {...x}; },
+    async createInvite(t){ const code = randCode(); invites[code] = {taskId: t.id, taskName: t.name, wh: t.wh, active: true, at: Date.now()}; pick(t.id)[0].guestCode = code; emit(); return code; },
+    async setInviteActive(code, on){ invites[code].active = on; emit(); },
+    async listGuests(taskId){ return Object.entries(guests).filter(([, g]) => g.taskId === taskId).map(([uid, g]) => ({uid, ...g})); },
     async setSettings(patch){ settings = {...settings, ...patch}; },
   };
 }
@@ -310,6 +333,8 @@ const isPri = (r, slot) => (flagOf(r, slot) || {}).type === 'priority';
 const issueOf = (r, slot) => (r.issues || {})[slot] || null;
 const ISSUE = {short:'缺件', extra:'多件', wrong:'放錯商品', other:'其他'};
 const stamp = () => ({by: me.email, byName: me.name, at: Date.now()});
+// 邀請碼：24 個英數字（約 142 bit），猜不到
+const randCode = () => { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789', b = new Uint8Array(24); crypto.getRandomValues(b); return [...b].map(x => a[x % a.length]).join(''); };
 const posText = slot => { const i = (slot - 1) % PER_FACE; return `${faceOf(slot)} 面第 ${Math.floor(i / COLS) + 1} 層第 ${i % COLS + 1} 格`; };
 
 // 播種進度：取消的訂單不算
@@ -447,7 +472,8 @@ const taskShips = (t, rs) => (t.ships && t.ships.length ? t.ships : [...new Set(
 
 /* ================= 畫面 ================= */
 function setHeader(title, back){
-  $('#title').textContent = title; $('#backBtn').hidden = !back; $('#flagBtn').hidden = !S.taskId || S.view === 'login' || S.view === 'tasks';
+  const g = me && me.guest;
+  $('#title').textContent = title; $('#backBtn').hidden = !back || (g && S.view === 'task'); $('#flagBtn').hidden = g || !S.taskId || S.view === 'login' || S.view === 'tasks';
 }
 $('#backBtn').onclick = () => {
   if(S.view === 'item' || S.view === 'slot' || S.view === 'check'){ S.view = 'round'; S.itemKey = null; S.slot = null; }
@@ -564,6 +590,7 @@ const isBig = t => t.big !== undefined ? !!t.big : (t.rounds || 0) > BIG_ROUNDS;
    之後 Hub 登入會選倉別，再改成讀 Hub 的選擇。 */
 const LS_WH = 'seedWh';
 function taskAccess(t){
+  if(me.guest) return t.id === me.guestTask ? 'ok' : 'deny';
   if(!t.wh) return t.createdBy === me.email || me.admin ? 'ok' : 'deny';   // 沒指定倉庫的舊任務：只有發布者與管理員
   if(t.wh === me.wh) return 'ok';
   return me.warehouses.includes(t.wh) ? 'switch' : 'deny';
@@ -601,8 +628,8 @@ function openTask(id){
     if(taskAccess(t) !== 'ok'){ S.task = null; renderNoAccess(t); return; }
     S.task = t; S.rounds = rs; ensureLocs(t.wh);
     // 點進來（從清單或網址）就自動加入成員，之後任務會出現在他的清單
-    if(!joined && !(t.members || []).includes(me.email)){ joined = true; api.join(id).catch(() => {}); }
-    syncDone(t, rs);
+    if(!me.guest && !joined && !(t.members || []).includes(me.email)){ joined = true; api.join(id).catch(() => {}); }
+    if(!me.guest) syncDone(t, rs);
     render();
   });
 }
@@ -628,13 +655,14 @@ function renderTask(app){
     ${allDone && t.status !== 'closed' ? '<div class="banner ok">這個任務全部檢查完成 🎉 明天會自動結束並從清單隱藏；刪除前會詢問發布者是否下載人員統計。</div>' : ''}
     <div class="card"><div class="row" style="align-items:flex-start"><div><div class="muted">${[t.project, t.wh, ships.join('、')].filter(Boolean).map(esc).join('・')}</div>
         <div style="font-size:17px">完成 <b>${nDone}</b> / ${S.rounds.length} 波${flags ? `・<span class="pill warn">${flags} 筆異動</span>` : ''}${iss ? `・<span class="pill warn">${iss} 籃有問題</span>` : ''}</div></div>
-        <button class="more" id="taskMore" aria-label="更多功能">⋯</button></div>
+        ${me.guest ? '' : '<button class="more" id="taskMore" aria-label="更多功能">⋯</button>'}</div>
+      ${me.guest ? `<div class="muted" style="margin-top:4px">👷 臨時人員：${esc(me.name)}</div>` : ''}
       <div class="stages">${[['撿貨', pkn, pkt], ['播種', put, tot], ['檢查', ck, ckt]].map(([l, a, b]) =>
         `<span>${l}</span><div class="bar"><i style="width:${b ? a / b * 100 : 0}%${l === '檢查' ? ';background:var(--steel)' : ''}"></i></div><span class="n">${b ? Math.round(a / b * 100) : 0}%</span>`).join('')}</div></div>
     ${big ? bigOverview(t) : `<div class="list">${S.rounds.map(waveCard).join('')}</div>`}`;
   if(big) bindBig(app, focusQ);
   app.querySelectorAll('[data-r]').forEach(el => el.onclick = () => openRound(el.dataset.r));
-  $('#taskMore').onclick = () => taskMenu(t);
+  if(!me.guest) $('#taskMore').onclick = () => taskMenu(t);
 }
 /* 任務的「⋯」選單：分享、下載統計、結束、刪除（不常用，收起來免得誤按） */
 function taskMenu(t){
@@ -643,6 +671,7 @@ function taskMenu(t){
     <div class="list" style="margin-top:10px">
       <button class="btn ghost" id="share">分享任務網址</button>
       <button class="btn ghost" id="staffXls">下載人員統計 Excel</button>
+      ${mine ? `<button class="btn ghost" id="guestQr">👷 臨時人員 QR Code</button>` : ''}
       ${mine ? `<button class="btn ghost" id="closeTask">${t.status === 'closed' ? '重新開啟這個任務' : '結束這個任務'}</button>
       <p class="muted" style="margin:0">結束後就不會出現在大家的清單（勾「顯示已結束」仍可查看）。</p>
       <button class="btn danger" id="delTask">刪除這個任務</button>
@@ -650,6 +679,7 @@ function taskMenu(t){
       <button class="btn ghost" id="mClose">關閉</button></div>`;
   const close = () => { m.hidden = true; };
   $('#mClose').onclick = close;
+  const gq = $('#guestQr'); if(gq) gq.onclick = () => guestSheet(t);
   $('#staffXls').onclick = async e => { const b = e.target; b.disabled = true; try{ await downloadStaffStats(t, S.rounds); }catch(err){ toast('下載失敗：' + err.message, 5000); } b.disabled = false; };
   $('#share').onclick = async () => {
     const url = location.origin + location.pathname + '?task=' + encodeURIComponent(t.id);
@@ -660,6 +690,7 @@ function taskMenu(t){
     const closing = t.status !== 'closed';
     if(closing && !confirm('確定結束這個任務？')) return;
     close(); await api.updateTask(t.id, closing ? {status: 'closed'} : {status: 'open', doneDay: null, doneAt: null}); toast(closing ? '已結束' : '已重新開啟');
+    if(closing && t.guestCode) api.setInviteActive(t.guestCode, false).catch(() => {});   // 任務結束，臨時人員 QR Code 一起停用
   };
   const dt = $('#delTask'); if(dt) dt.onclick = async () => {
     const done = S.rounds.reduce((a, r) => a + Object.keys(r.placed || {}).length + Object.keys(r.checked || {}).length, 0);
@@ -668,6 +699,7 @@ function taskMenu(t){
     const id = t.id;
     try{
       if(S.unsub){ S.unsub(); S.unsub = null; }   // 先停止監聽，免得刪到一半畫面跳「找不到任務」
+      if(t.guestCode) await api.setInviteActive(t.guestCode, false).catch(() => {});
       await api.deleteTask(id);
       close(); toast('已刪除'); openTasks();
     }catch(e){ toast('刪除失敗：' + e.message, 5000); dt.disabled = false; dt.textContent = '刪除這個任務'; close(); openTask(id); }
@@ -721,6 +753,81 @@ function bindBig(app, focusQ){
   q.oninput = () => { S.q = q.value; $('#hits').innerHTML = searchHits(S.q); bindHits(); };
   bindHits();
   if(focusQ){ q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+}
+/* ================= 臨時人員（不用 Google 帳號、不進 Hub）=================
+   發布者／管理員在任務「⋯」產生 QR Code → 臨時人員掃描、輸入姓名（匿名登入）→ 只能進這個任務。
+   停用 QR Code（或結束、刪除任務）後立刻失去權限。權限由 firestore.rules 把關，不靠畫面。 */
+function loadQr(){
+  if(window.QRCode) return Promise.resolve();
+  return new Promise((ok, ng) => { const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js';
+    sc.onload = ok; sc.onerror = () => ng(new Error('QR Code 元件載入失敗，請確認網路')); document.head.appendChild(sc); });
+}
+async function guestSheet(t){
+  const m = $('#modal'), sh = $('#sheet'); m.hidden = false;
+  sh.innerHTML = '<p class="muted">讀取中…</p>';
+  try{
+    const inv = t.guestCode ? await api.getInvite(t.guestCode) : null, on = !!(inv && inv.active);
+    const url = t.guestCode ? location.origin + location.pathname + '?join=' + encodeURIComponent(t.guestCode) : '';
+    const gs = on ? await api.listGuests(t.id).catch(() => []) : [];
+    sh.innerHTML = `<b style="font-size:18px">👷 臨時人員 QR Code</b>
+      <p class="muted" style="margin:4px 0 8px">臨時人員用自己的手機掃描、輸入姓名就能加入，<b>不需要 Google 帳號，也不會加進 Hub</b>。只看得到「${esc(t.name)}」這個任務，可以撿貨、播種、檢查、回報問題；不能取消訂單、標優先、結束或刪除任務。</p>
+      ${on ? `<div id="qrBox" style="display:flex;justify-content:center;margin:8px 0"></div>
+        <div class="list"><button class="btn ghost" id="qrCopy">複製報到網址</button>
+        <button class="btn danger" id="qrStop">停用 QR Code</button></div>
+        <p class="muted">停用後，已加入的臨時人員會立刻無法再操作。任務結束或刪除時也會自動停用。</p>
+        <b>已報到（${gs.length} 人）</b><div class="muted">${gs.map(g => `${esc(g.name)}（${fmtTime(g.at)}）`).join('、') || '還沒有人'}</div>`
+      : `<p>${t.guestCode ? '目前 QR Code 已停用。' : '還沒有產生 QR Code。'}</p><button class="btn" id="qrNew">產生新的 QR Code</button>
+        ${t.guestCode ? '<p class="muted">產生新的會換一個新碼，舊的 QR Code 不會恢復；已報到的人要重新掃描。</p>' : ''}`}
+      <button class="btn ghost" id="qrClose" style="margin-top:10px">關閉</button>`;
+    $('#qrClose').onclick = () => { m.hidden = true; };
+    if(on){
+      try{ await loadQr(); new QRCode($('#qrBox'), {text: url, width: 220, height: 220, correctLevel: QRCode.CorrectLevel.M}); }
+      catch(e){ $('#qrBox').innerHTML = `<p class="muted">${esc(e.message)}，請改用「複製報到網址」</p>`; }
+      $('#qrCopy').onclick = async () => { try{ await navigator.clipboard.writeText(url); toast('已複製報到網址'); }catch(e){ prompt('複製這個網址：', url); } };
+      $('#qrStop').onclick = async () => { if(!confirm('確定停用？已加入的臨時人員會立刻無法操作。')) return; await api.setInviteActive(t.guestCode, false); toast('已停用'); guestSheet(t); };
+    } else {
+      $('#qrNew').onclick = async () => { $('#qrNew').disabled = true; try{ const code = await api.createInvite(t); guestSheet({...t, guestCode: code}); }catch(e){ toast('產生失敗：' + e.message, 5000); $('#qrNew').disabled = false; } };
+    }
+  }catch(e){ sh.innerHTML = `<p>讀取失敗：${esc(e.message)}</p><button class="btn ghost" onclick="document.getElementById('modal').hidden=true">關閉</button>`; }
+}
+const LS_GNAME = 'seedGuestName';
+function guestStart(code, msg = ''){
+  S.view = 'login'; setHeader('臨時人員報到', false);
+  let nm = ''; try{ nm = localStorage.getItem(LS_GNAME) || ''; }catch(e){}
+  $('#app').innerHTML = `<div class="card"><b style="font-size:18px">👷 播種臨時人員報到</b>
+    <p class="muted">輸入你的姓名就可以開始，不需要登入帳號。姓名會記在工作紀錄裡，用來統計每個人的工作量。</p>
+    <input id="gName" maxlength="20" value="${esc(nm)}" placeholder="你的姓名" style="width:100%;padding:12px;font-size:18px;border:1px solid var(--line);border-radius:8px;margin-bottom:10px">
+    <button class="btn" id="gGo">開始</button><p class="muted" id="gMsg" style="color:var(--warn)">${esc(msg)}</p></div>`;
+  $('#gGo').onclick = async () => {
+    const name = $('#gName').value.trim(); if(!name){ $('#gMsg').textContent = '請輸入姓名'; return; }
+    try{ localStorage.setItem(LS_GNAME, name); }catch(e){}
+    S.guestName = name; $('#gGo').disabled = true; $('#gMsg').textContent = '';
+    try{ await api.signInGuest(); }catch(e){ $('#gGo').disabled = false; $('#gMsg').textContent = e.code === 'auth/operation-not-allowed' ? '臨時人員功能還沒開放，請找現場主管。' : '加入失敗：' + (e.code || e.message); }
+  };
+}
+async function guestEnter(user, code){
+  try{
+    let g = await api.getGuest(user.uid).catch(() => null);
+    if(g && g.code !== code){ await api.logout(); return; }   // 掃了別的任務的 QR Code：換一個新身分重新報到
+    if(!g){
+      const inv = await api.getInvite(code);
+      if(!inv || !inv.active){ await api.logout(); guestStart(code, '這個 QR Code 已經停用，請找現場主管拿新的。'); return; }
+      const name = S.guestName || (() => { try{ return localStorage.getItem(LS_GNAME) || ''; }catch(e){ return ''; } })();
+      if(!name){ await api.logout(); return; }
+      g = {taskId: inv.taskId, code, name, at: Date.now()};
+      await api.createGuest(user.uid, g);
+    }
+    me = {email: 'guest:' + user.uid, name: g.name + '（臨時）', guest: true, guestTask: g.taskId, warehouses: [], wh: '', admin: false, locMgr: false, locAdmins: []};
+    openTask(g.taskId);
+  }catch(e){
+    if(e.code === 'permission-denied'){ await api.logout().catch(() => {}); guestStart(code, '這個 QR Code 已經停用，請找現場主管拿新的。'); return; }
+    guestStart(code, '加入失敗：' + (e.code || e.message));
+  }
+}
+function guestStopped(){
+  if(S.unsub){ S.unsub(); S.unsub = null; }
+  S.view = 'login'; S.task = null; setHeader('播種配貨', false);
+  $('#app').innerHTML = '<div class="card"><b style="font-size:18px">臨時人員權限已停用</b><p class="muted">這個任務的 QR Code 已經停用或任務已結束，謝謝你的幫忙！如果還要繼續，請找現場主管拿新的 QR Code。</p></div>';
 }
 /* 每一波目前在哪個階段：完成＞檢查中＞播種中＞撿貨中＞未開始；進度條＝撿貨、播種、檢查三段平均 */
 function waveState(r){
@@ -1184,6 +1291,9 @@ const syncNet = () => $('#net').hidden = navigator.onLine;
 addEventListener('online', syncNet); addEventListener('offline', syncNet); syncNet();
 api.onAuth(async (user, err) => {
   if(err){ renderLogin(err.message || String(err)); return; }
+  const joinCode = new URLSearchParams(location.search).get('join');
+  if(joinCode && !(user && !user.isAnonymous)){ if(user) return guestEnter(user, joinCode); if(S.unsub){ S.unsub(); S.unsub = null; } me = null; return guestStart(joinCode); }
+  if(user && user.isAnonymous){ await api.logout(); return; }   // 沒有報到網址的匿名身分（例如臨時人員之後直接開首頁）：登出，回登入畫面
   if(!user){ if(S.unsub) S.unsub(); if(S.unsubTasks) S.unsubTasks(); S.unsub = S.unsubTasks = null; me = null; renderLogin(); return; }
   try{
     const pf = await api.profile(user);
