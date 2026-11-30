@@ -9,5 +9,7 @@ EZFUN 倉庫散單播種用的手機頁。任務由整單系統 order-batcher �
 - 商品位置：任務清單的「商品位置管理」上傳 SG 庫存匯出檔（Hub 管理員與名單內的人）；撿貨依位置排序，同事可按「位置不對」修正，主管在修正清單結案。
 - 臨時人員：任務「⋯」→「臨時人員 QR Code」，臨時人員掃描後輸入姓名就能加入（匿名登入，不需要 Google 帳號、不進 Hub），只能操作這個任務；停用 QR Code 或結束任務後立刻失效。
 - 資料庫規則：`firestore.rules`（變更紀錄與待觀察事項：`docs/firestore-rules-log.md`）（要貼到 Firebase 後台 Firestore → 規則）。改規則前先跑測試：`tests/rules.test.mjs`（需要 Firebase 模擬器，`npx firebase emulators:exec --only firestore "node tests/rules.test.mjs firestore.rules"`）。
-- `?demo=1`：假資料測試模式，不連資料庫（`&big=1` 多一個大型專案；`&join=DEMO` 以臨時人員身分進入）。
+- 物流：order-batcher 沒勾「依物流分段」時一波會混多家物流，每一籃記自己的物流（`orders[].ship`），籃子圖右上角與籃子頁會標示。
+- `?demo=1`：假資料測試模式，不連資料庫（`&big=1` 多一個大型專案；`&join=DEMO` 以臨時人員身分進入；`&mix=1` 第 1 波混物流）。
+- 畫面自動測試：`tests/e2e.cjs`（Playwright，示範模式跑完撿貨、播種、檢查、異動、位置管理、大型專案、臨時人員、混物流）。`cd tests && npm i && node e2e.cjs`；Playwright 已裝在全域時加 `NODE_PATH=$(npm root -g)`。
 - 版本字串在 `seeding.html` 的 `SEED_VERSION`。
