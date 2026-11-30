@@ -45,6 +45,10 @@ main{max-width:720px;margin:0 auto;padding:12px}
 .pill.pri{background:var(--pri-bg);color:var(--pri)}
 .bar{height:6px;background:var(--soft);border-radius:3px;overflow:hidden;margin-top:6px}
 .bar i{display:block;height:100%;background:var(--ok)}
+.stages{display:grid;grid-template-columns:auto 1fr auto;gap:4px 10px;align-items:center;margin-top:10px;font-size:13px}
+.stages .bar{margin:0}
+.stages .n{color:var(--mute);font-variant-numeric:tabular-nums;text-align:right}
+.more{flex:none;width:40px;height:36px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:20px;font-weight:900;line-height:1;cursor:pointer;color:var(--steel)}
 .seg{display:flex;background:var(--soft);border-radius:10px;padding:3px;margin-bottom:10px}
 .seg button{flex:1;border:0;background:transparent;border-radius:8px;padding:8px;font-weight:700;font-size:15px;cursor:pointer;color:var(--steel)}
 .seg.four button{flex:1 1 auto;padding:8px 4px;font-size:14px;white-space:nowrap}
@@ -126,14 +130,14 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
         flags{ 籃號: {type:'cancel'|'priority',...} }、issues{ 籃號: {type:'short'|'extra'|'wrong',note,...} }
      seeding_tasks/{taskId}/log        取消／優先／問題等異動紀錄
    籃號：A 面 1～25、B 面 26～50，每面 5 層 × 5 格，從最上層左邊開始往右、再往下。
-   任務清單：同倉庫的人（hub_settings/users.warehouses 含任務的 wh）都看得到，點進去就加入；被指派只是標記。
+   任務清單：只列「目前選的倉庫」（登入後選，只能選 hub_settings/users.warehouses 裡的）的任務，點進去就加入；被指派只是標記，別的倉的任務網址要先切換倉庫。
    拿到任務網址（?task=）的 Hub 使用者也能加入（沒有 wh 的舊任務靠這個）。
    完成與自動清理（v2026-11-26-7）：
      任務裡每一波都檢查完（沒有問題籃）→ 有人開著任務頁時寫入 doneDay（台灣日期 YYYYMMDD）、doneAt，清單顯示「已完成」
      過了 doneDay 那天 → 清單打開時自動 status:'closed'（隱藏）
      已自動結束的任務 → 發布者或 Hub 管理員打開清單時，跳窗詢問是否先下載人員統計，再刪除（可選「先保留」，當天不再問）
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-11-26-7';
+const SEED_VERSION = '2026-11-30-2';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -187,11 +191,9 @@ function fireApi(){
     },
     watchTasks(cb){
       // 每個查詢各自保留結果，再合併（同一個任務可能同時符合多個條件）
-      const q = [db.collection('seeding_tasks').where('members', 'array-contains', me.email),
-                 db.collection('seeding_tasks').where('assignees', 'array-contains', me.email),
-                 db.collection('seeding_tasks').where('createdBy', '==', me.email)];
-      // 同倉庫的任務：Firestore 的 in 一次最多 30 個值
-      if(me.warehouses.length) q.push(db.collection('seeding_tasks').where('wh', 'in', me.warehouses.slice(0, 30)));
+      // v2026-11-30-2 只看「目前選的倉庫」的任務；自己發布、沒指定倉庫的舊任務另外查（清單再依 taskAccess 過濾）
+      const q = [db.collection('seeding_tasks').where('createdBy', '==', me.email)];
+      if(me.wh) q.push(db.collection('seeding_tasks').where('wh', '==', me.wh));
       const parts = q.map(() => new Map()), push = () => { const all = new Map(); parts.forEach(m => m.forEach((v, k) => all.set(k, v))); cb([...all.values()]); };
       const err = e => toast('讀取任務失敗：' + e.message, 5000);
       const us = q.map((qq, i) => qq.onSnapshot(qs => { parts[i] = new Map(qs.docs.map(d => [d.id, {id:d.id, ...d.data()}])); push(); }, err));
@@ -239,7 +241,7 @@ function demoApi(){
   return {
     onAuth(cb){ setTimeout(() => cb({email:'me@test', displayName:'測試員'}), 0); },
     login(){}, logout(){ location.reload(); },
-    async profile(){ return {ok:true, blocked:false, name:'測試員', warehouses:['汐止倉']}; },
+    async profile(){ return {ok:true, blocked:false, name:'測試員', warehouses:['汐止倉', '東門倉']}; },
     watchTasks(cb){ const f = () => cb(task.deleted ? [] : [task]); subs.add(f); f(); return () => subs.delete(f); },
     watchTask(id, cb){ const f = () => cb({...task}, rounds.map(r => JSON.parse(JSON.stringify(r)))); subs.add(f); f(); return () => subs.delete(f); },
     async join(){},
@@ -420,10 +422,13 @@ function askCleanup(){
 const fmtDay = d => d ? `${d.slice(4, 6)}/${d.slice(6, 8)}` : '';
 function renderTasks(app){
   setHeader('播種任務', false);
-  const list = S.tasks.filter(t => S.showClosed || (t.status !== 'closed' && !pastDone(t))).sort((a,b) => (b.createdAt || 0) - (a.createdAt || 0));
-  const nClosed = S.tasks.filter(t => t.status === 'closed' || pastDone(t)).length;
+  const mine = S.tasks.filter(t => taskAccess(t) === 'ok');
+  const list = mine.filter(t => S.showClosed || (t.status !== 'closed' && !pastDone(t))).sort((a,b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const nClosed = mine.filter(t => t.status === 'closed' || pastDone(t)).length;
   app.innerHTML = `
-    <div class="card row"><div class="muted">${esc(me.name)}（${esc(me.email)}）${me.warehouses.length ? `<br>倉庫：${esc(me.warehouses.join('、'))}` : ''}</div><button class="btn ghost small" id="logout" style="flex:none">登出</button></div>
+    <div class="card row"><div><div class="muted">${esc(me.name)}（${esc(me.email)}）</div>
+      <div style="font-size:17px">📍 <b>${me.wh ? esc(me.wh) : '未選倉庫'}</b>${me.warehouses.length > 1 ? ' <button class="btn ghost small" id="swWh" style="display:inline-block;width:auto;padding:2px 10px;font-size:13px">切換</button>' : ''}</div></div>
+      <button class="btn ghost small" id="logout" style="flex:none">登出</button></div>
     <div class="list">${list.map(t => { const asg = (t.assignees || []).includes(me.email), ships = taskShips(t, []);
       return `
       <div class="item ${t.status === 'closed' || t.doneDay ? 'done' : ''}" data-id="${esc(t.id)}">
@@ -432,11 +437,43 @@ function renderTasks(app){
         <div class="s">${fmtTime(t.createdAt || 0)} 由 ${esc(t.createdByName || t.createdBy)} 發布</div>
         ${asg ? '<div class="s"><span class="pill pri">指派給你</span></div>' : ''}</div>
         <span class="pill ${t.status === 'closed' ? '' : t.doneDay ? 'ok' : 'pri'}">${t.status === 'closed' ? (t.doneDay ? '已完成・已結束' : '已結束') : t.doneDay ? '✓ 已完成' : '進行中'}</span></div>`; }).join('')
-      || `<div class="card muted">目前沒有進行中的播種任務。${me.warehouses.length ? `${esc(me.warehouses.join('、'))}的任務都會出現在這裡，點進去就能加入；` : '你的 Hub 帳號沒有設定倉庫，只會看到被指派或開過網址的任務；'}任務由整單系統（order-batcher）發布。</div>`}</div>
+      || `<div class="card muted">目前沒有進行中的播種任務。${me.wh ? `${esc(me.wh)}的任務都會出現在這裡，點進去就能加入；` : ''}任務由整單系統（order-batcher）發布。</div>`}</div>
     <p style="text-align:center"><label class="muted"><input type="checkbox" id="showClosed" ${S.showClosed ? 'checked' : ''}> 顯示已結束的任務${nClosed ? `（${nClosed}）` : ''}</label></p>`;
   app.querySelectorAll('[data-id]').forEach(el => el.onclick = () => openTask(el.dataset.id));
   $('#showClosed').onchange = e => { S.showClosed = e.target.checked; render(); };
   $('#logout').onclick = () => api.logout();
+  const sw = $('#swWh'); if(sw) sw.onclick = () => chooseWh(openTasks);
+}
+/* ================= 倉庫（分店）=================
+   v2026-11-30-2：登入後選「今天在哪個倉」（只能選 Hub 帳號勾的倉庫），只看那個倉的任務；手機記住上次選的。
+   被指派、拿到網址都不再是例外：別的倉的任務要先切換（帳號有那個倉才行）。這是畫面上的區隔，不是資料庫權限。
+   之後 Hub 登入會選倉別，再改成讀 Hub 的選擇。 */
+const LS_WH = 'seedWh';
+function taskAccess(t){
+  if(!t.wh) return t.createdBy === me.email || me.admin ? 'ok' : 'deny';   // 沒指定倉庫的舊任務：只有發布者與管理員
+  if(t.wh === me.wh) return 'ok';
+  return me.warehouses.includes(t.wh) ? 'switch' : 'deny';
+}
+function setWh(w){
+  me.wh = w; try{ localStorage.setItem(LS_WH, w); }catch(e){}
+  if(S.unsubTasks){ S.unsubTasks(); S.unsubTasks = null; }   // 換倉庫要重新查任務
+  S.tasks = [];
+}
+function chooseWh(next){
+  S.view = 'login'; setHeader('選擇倉庫', false);
+  $('#app').innerHTML = `<div class="card"><b style="font-size:18px">今天在哪個倉？</b><p class="muted" style="margin:4px 0 10px">只會顯示這個倉的播種任務，之後可以在任務清單上方切換。</p>
+    <div class="list">${me.warehouses.map(w => `<button class="btn ${w === me.wh ? '' : 'ghost'}" data-wh="${esc(w)}">${esc(w)}</button>`).join('')}</div></div>`;
+  $('#app').querySelectorAll('[data-wh]').forEach(b => b.onclick = () => { setWh(b.dataset.wh); next(); });
+}
+function renderNoAccess(t){
+  if(S.unsub){ S.unsub(); S.unsub = null; }
+  setHeader(t.name || '播種任務', true); $('#flagBtn').hidden = true;
+  const sw = taskAccess(t) === 'switch';
+  $('#app').innerHTML = `<div class="card"><b style="font-size:18px">這是「${esc(t.wh || '未指定倉庫')}」的任務</b>
+    <p class="muted">${sw ? `你目前在「${esc(me.wh || '未選倉庫')}」，要切換到「${esc(t.wh)}」才能打開。` : t.wh ? `你的 Hub 帳號沒有「${esc(t.wh)}」，請聯絡管理員到 Hub 加入這個倉庫。` : '沒有指定倉庫的任務只有發布者和管理員能打開。'}</p>
+    <div class="list">${sw ? `<button class="btn" id="naSw">切換到${esc(t.wh)}並打開</button>` : ''}<button class="btn ghost" id="naBack">回任務清單</button></div></div>`;
+  if(sw) $('#naSw').onclick = () => { setWh(t.wh); openTask(t.id); };
+  $('#naBack').onclick = () => openTasks();
 }
 
 function openTask(id){
@@ -444,15 +481,16 @@ function openTask(id){
   const u = new URL(location.href); u.searchParams.set('task', id); history.replaceState(null, '', u);
   if(S.unsub) S.unsub();
   let joined = false;
+  render();   // 先顯示「讀取中」；示範模式的監聽會同步回呼，放後面會蓋掉「別的倉」提示
   S.unsub = api.watchTask(id, (t, rs) => {
     if(!t){ S.unsub && S.unsub(); S.unsub = null; toast('找不到這個任務（可能已被刪除或網址有誤）', 5000); openTasks(); return; }
+    if(taskAccess(t) !== 'ok'){ S.task = null; renderNoAccess(t); return; }
     S.task = t; S.rounds = rs;
     // 點進來（從清單或網址）就自動加入成員，之後任務會出現在他的清單
     if(!joined && !(t.members || []).includes(me.email)){ joined = true; api.join(id).catch(() => {}); }
     syncDone(t, rs);
     render();
   });
-  render();
 }
 /* 全部波次都檢查完（不含取消、沒有問題籃）就記下完成日；之後又有未完成（例如取消核對、回報問題）就清掉 */
 function taskDone(rs){
@@ -467,27 +505,40 @@ function syncDone(t, rs){
 }
 function renderTask(app){
   const t = S.task; setHeader(t.name, true);
-  let tot = 0, put = 0, flags = 0, ck = 0, ckt = 0, iss = 0;
-  S.rounds.forEach(r => { const s = roundStat(r), c = checkStat(r); tot += s.total; put += s.put; flags += Object.keys(r.flags || {}).length; ck += c.done; ckt += c.total; iss += c.issues; });
+  let tot = 0, put = 0, flags = 0, ck = 0, ckt = 0, iss = 0, pkn = 0, pkt = 0, nDone = 0;
+  S.rounds.forEach(r => { const s = roundStat(r), c = checkStat(r), pk = pickStat(r); tot += s.total; put += s.put; flags += Object.keys(r.flags || {}).length; ck += c.done; ckt += c.total; iss += c.issues;
+    pkn += pk.n; pkt += pk.total; if(waveState(r).key === 'done') nDone++; });
   const ships = taskShips(t, S.rounds), allDone = taskDone(S.rounds).done;
   app.innerHTML = `
     ${allDone && t.status !== 'closed' ? '<div class="banner ok">這個任務全部檢查完成 🎉 明天會自動結束並從清單隱藏；刪除前會詢問發布者是否下載人員統計。</div>' : ''}
-    <div class="card"><div class="muted">${[t.project, t.wh, ships.join('、')].filter(Boolean).map(esc).join('・')}</div>
-      <div>播種 <b>${put}</b>/${tot} 項・檢查 <b>${ck}</b>/${ckt} 籃・${S.rounds.length} 波${flags ? `・<span class="pill warn">${flags} 筆異動</span>` : ''}${iss ? `・<span class="pill warn">${iss} 籃有問題</span>` : ''}</div>
-      <div class="bar"><i style="width:${tot ? put / tot * 100 : 0}%"></i></div>
-      <div class="bar"><i style="width:${ckt ? ck / ckt * 100 : 0}%;background:var(--steel)"></i></div>
-      <div class="row" style="margin-top:10px"><button class="btn ghost small" id="share">分享任務網址</button><button class="btn ghost small" id="staffXls">下載人員統計</button></div></div>
-    <div class="list">${S.rounds.map(r => { const s = roundStat(r), c = checkStat(r), pk = pickStat(r), nf = Object.keys(r.flags || {}).length, ppl = activePeople(r);
-      return `<div class="item ${c.total && c.done === c.total ? 'done' : ''}" data-r="${esc(r.id)}"><div class="main">
-        <div class="t">第 ${r.no} 波${shipOf(r) ? '・' + esc(shipOf(r)) : ''}${r.sheet && r.sheet !== shipOf(r) ? '・' + esc(r.sheet) : ''}　單序 ${r.seqFrom}–${r.seqTo}</div>
-        <div class="s">${(r.orders || []).length} 籃・撿貨 ${pk.n}/${pk.total}・播種 ${s.put}/${s.total}・檢查 ${c.done}/${c.total}${nf ? `・<span class="pill warn">${nf} 異動</span>` : ''}${c.issues ? `・<span class="pill warn">${c.issues} 問題</span>` : ''}</div>
-        ${ppl.length ? `<div class="s">👤 ${esc(ppl.join('、'))}</div>` : ''}
-        <div class="bar"><i style="width:${s.total ? s.put / s.total * 100 : 0}%"></i></div></div></div>`; }).join('')}</div>
-    ${t.createdBy === me.email || me.admin ? `<div class="card" style="margin-top:12px"><button class="btn ghost" id="closeTask">${t.status === 'closed' ? '重新開啟這個任務' : '結束這個任務'}</button>
-      <p class="muted">結束後就不會出現在大家的清單（勾「顯示已結束」仍可查看）。</p>
-      <button class="btn danger" id="delTask" style="margin-top:10px">刪除這個任務</button>
-      <p class="muted">刪除後所有波次、撿貨／播種／檢查紀錄和問題回報都會消失，無法復原；正在用的同事會被帶回任務清單。只有發布的人和 Hub 管理員看得到這兩個按鈕。</p></div>` : ''}`;
+    <div class="card"><div class="row" style="align-items:flex-start"><div><div class="muted">${[t.project, t.wh, ships.join('、')].filter(Boolean).map(esc).join('・')}</div>
+        <div style="font-size:17px">完成 <b>${nDone}</b> / ${S.rounds.length} 波${flags ? `・<span class="pill warn">${flags} 筆異動</span>` : ''}${iss ? `・<span class="pill warn">${iss} 籃有問題</span>` : ''}</div></div>
+        <button class="more" id="taskMore" aria-label="更多功能">⋯</button></div>
+      <div class="stages">${[['撿貨', pkn, pkt], ['播種', put, tot], ['檢查', ck, ckt]].map(([l, a, b]) =>
+        `<span>${l}</span><div class="bar"><i style="width:${b ? a / b * 100 : 0}%${l === '檢查' ? ';background:var(--steel)' : ''}"></i></div><span class="n">${b ? Math.round(a / b * 100) : 0}%</span>`).join('')}</div></div>
+    <div class="list">${S.rounds.map(r => { const w = waveState(r), nf = Object.keys(r.flags || {}).length, ppl = activePeople(r);
+      return `<div class="item ${w.key === 'done' ? 'done' : ''}" data-r="${esc(r.id)}"><div class="main">
+        <div class="t">第 ${r.no} 波${shipOf(r) ? '・' + esc(shipOf(r)) : ''}${r.sheet && r.sheet !== shipOf(r) ? '・' + esc(r.sheet) : ''}</div>
+        <div class="s">單序 ${r.seqFrom}–${r.seqTo}・${(r.orders || []).length} 籃${nf ? `・<span class="pill warn">${nf} 異動</span>` : ''}${w.issues ? `・<span class="pill warn">${w.issues} 問題</span>` : ''}${ppl.length ? `・👤 ${esc(ppl.join('、'))}` : ''}</div>
+        <div class="bar"><i style="width:${w.pct}%"></i></div></div>
+        <span class="pill ${w.cls}" style="flex:none">${w.label}</span></div>`; }).join('')}</div>`;
   app.querySelectorAll('[data-r]').forEach(el => el.onclick = () => openRound(el.dataset.r));
+  $('#taskMore').onclick = () => taskMenu(t);
+}
+/* 任務的「⋯」選單：分享、下載統計、結束、刪除（不常用，收起來免得誤按） */
+function taskMenu(t){
+  const m = $('#modal'), sh = $('#sheet'), mine = t.createdBy === me.email || me.admin; m.hidden = false;
+  sh.innerHTML = `<b style="font-size:18px">${esc(t.name)}</b>
+    <div class="list" style="margin-top:10px">
+      <button class="btn ghost" id="share">分享任務網址</button>
+      <button class="btn ghost" id="staffXls">下載人員統計 Excel</button>
+      ${mine ? `<button class="btn ghost" id="closeTask">${t.status === 'closed' ? '重新開啟這個任務' : '結束這個任務'}</button>
+      <p class="muted" style="margin:0">結束後就不會出現在大家的清單（勾「顯示已結束」仍可查看）。</p>
+      <button class="btn danger" id="delTask">刪除這個任務</button>
+      <p class="muted" style="margin:0">刪除後所有波次、撿貨／播種／檢查紀錄和問題回報都會消失，無法復原。只有發布的人和 Hub 管理員看得到結束與刪除。</p>` : ''}
+      <button class="btn ghost" id="mClose">關閉</button></div>`;
+  const close = () => { m.hidden = true; };
+  $('#mClose').onclick = close;
   $('#staffXls').onclick = async e => { const b = e.target; b.disabled = true; try{ await downloadStaffStats(t, S.rounds); }catch(err){ toast('下載失敗：' + err.message, 5000); } b.disabled = false; };
   $('#share').onclick = async () => {
     const url = location.origin + location.pathname + '?task=' + encodeURIComponent(t.id);
@@ -497,7 +548,7 @@ function renderTask(app){
   const ct = $('#closeTask'); if(ct) ct.onclick = async () => {
     const closing = t.status !== 'closed';
     if(closing && !confirm('確定結束這個任務？')) return;
-    await api.updateTask(t.id, closing ? {status: 'closed'} : {status: 'open', doneDay: null, doneAt: null}); toast(closing ? '已結束' : '已重新開啟');
+    close(); await api.updateTask(t.id, closing ? {status: 'closed'} : {status: 'open', doneDay: null, doneAt: null}); toast(closing ? '已結束' : '已重新開啟');
   };
   const dt = $('#delTask'); if(dt) dt.onclick = async () => {
     const done = S.rounds.reduce((a, r) => a + Object.keys(r.placed || {}).length + Object.keys(r.checked || {}).length, 0);
@@ -507,9 +558,17 @@ function renderTask(app){
     try{
       if(S.unsub){ S.unsub(); S.unsub = null; }   // 先停止監聽，免得刪到一半畫面跳「找不到任務」
       await api.deleteTask(id);
-      toast('已刪除'); openTasks();
-    }catch(e){ toast('刪除失敗：' + e.message, 5000); dt.disabled = false; dt.textContent = '刪除這個任務'; openTask(id); }
+      close(); toast('已刪除'); openTasks();
+    }catch(e){ toast('刪除失敗：' + e.message, 5000); dt.disabled = false; dt.textContent = '刪除這個任務'; close(); openTask(id); }
   };
+}
+/* 每一波目前在哪個階段：完成＞檢查中＞播種中＞撿貨中＞未開始；進度條＝撿貨、播種、檢查三段平均 */
+function waveState(r){
+  const s = roundStat(r), c = checkStat(r), pk = pickStat(r), f = (a, b) => b ? a / b : 0;
+  const pct = Math.round((f(pk.n, pk.total) + f(s.put, s.total) + f(c.done, c.total)) / 3 * 100);
+  const st = c.total && c.done === c.total ? ['done', '✓ 完成', 'ok'] : c.done || (s.total && s.put === s.total) ? ['check', '檢查中', 'pri']
+    : s.put ? ['seed', '播種中', 'pri'] : pk.n ? ['pick', '撿貨中', 'pri'] : ['todo', '未開始', ''];
+  return {key: st[0], label: st[1], cls: st[2], pct, issues: c.issues};
 }
 
 function openRound(rid){
@@ -878,10 +937,14 @@ api.onAuth(async (user, err) => {
   try{
     const pf = await api.profile(user);
     if(!pf.ok || pf.blocked){ renderLogin(`${user.email} 沒有使用權限，請聯絡管理員到 Hub 加入帳號。`); return; }
-    me = {email: (user.email || '').toLowerCase(), name: pf.name, warehouses: pf.warehouses || [], admin: !!pf.admin};
+    me = {email: (user.email || '').toLowerCase(), name: pf.name, warehouses: pf.warehouses || [], admin: !!pf.admin, wh: ''};
   }catch(e){ renderLogin('讀取權限失敗：' + e.message); return; }
+  if(!me.warehouses.length && !me.admin){ renderLogin(`${me.email} 的 Hub 帳號還沒有設定倉庫，請聯絡管理員到 Hub 勾選你所屬的倉庫。`); return; }
+  let saved = ''; try{ saved = localStorage.getItem(LS_WH) || ''; }catch(e){}
+  me.wh = me.warehouses.includes(saved) ? saved : me.warehouses.length === 1 ? me.warehouses[0] : '';
   const want = new URLSearchParams(location.search).get('task');
-  if(want) openTask(want); else openTasks();
+  const go = () => want ? openTask(want) : openTasks();
+  if(!me.wh && me.warehouses.length) chooseWh(go); else go();
 });
 </script>
 </body>
