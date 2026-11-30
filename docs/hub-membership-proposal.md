@@ -51,7 +51,22 @@ match /hub_settings/{doc} {
 }
 ```
 
+// 每個人「目前在哪個倉」（播種頁 v2026-11-30-8 開始使用，Hub 之後也讀寫這份）：
+// 只能讀寫自己的，而且只能選自己 Hub 帳號有的倉庫
+match /hub_user_prefs/{email} {
+  allow read: if isMember() && request.auth.token.email.lower() == email;
+  allow write: if isMember() && request.auth.token.email.lower() == email
+    && (isHubAdmin() || request.resource.data.wh in hubUsers()[email].get('warehouses', []));
+}
+```
+
 （`storage_units`、`storage_bookings`、播種臨時人員那幾段維持不變。）
+
+## 附帶：Hub 選倉別請接 `hub_user_prefs`
+播種頁已經把「目前在哪個倉」存在雲端 `hub_user_prefs/{email 小寫}`，內容是 `{wh: '汐止倉', at: 時間毫秒, by: 'seeding'}`。
+Hub 之後做登入選倉別時，請讀寫同一份（`by` 填 `'hub'`），這樣播種頁會自動跟著換，各系統的倉庫一致；不用另外通知播種頁。
+
+```
 
 注意：Firestore 規則是「任一條允許就允許」，所以實際發布時，`hub_settings` 不能再被預設的 `/{document=**}` 放行寫入。要把預設那條改成排除 `hub_settings`，這部分由 Claude 寫好並用模擬器測過。
 
