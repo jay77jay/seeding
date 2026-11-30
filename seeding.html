@@ -167,7 +167,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      過了 doneDay 那天 → 清單打開時自動 status:'closed'（隱藏）
      已自動結束的任務 → 發布者或 Hub 管理員打開清單時，跳窗詢問是否先下載人員統計，再刪除（可選「先保留」，當天不再問）
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-11-30-10';
+const SEED_VERSION = '2026-11-30-11';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -183,6 +183,12 @@ const hk = s => { let h = 5381; for(const ch of String(s)) h = ((h * 33) ^ ch.co
 /* ================= 資料層：Firestore 或測試假資料 ================= */
 let me = null;   // {email, name}
 const api = DEMO ? demoApi() : fireApi();
+const ALL_WH = ['松江倉','承德倉','信義倉','東門倉','汐止倉','南京倉','中和倉'];   // 訪客可以看任何倉（規則允許讀全部播種任務）
+/* v2026-11-30-11 訪客（me.viewer）只能看：所有寫入一律擋下（規則也會擋，這裡先擋免得畫面先變了又跳回） */
+const VIEWER_MSG = '訪客只能看，不能修改';
+['join', 'updateRound', 'updateTask', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setSettings', 'addLog', 'deleteTask'].forEach(k => {
+  const f = api[k]; if(f) api[k] = (...a) => me && me.viewer ? Promise.reject(new Error(VIEWER_MSG)) : f(...a);
+});
 
 function fireApi(){
   firebase.initializeApp({
@@ -211,11 +217,22 @@ function fireApi(){
     },
     logout(){ return auth.signOut(); },
     async profile(user){
-      const [u, g] = await Promise.all([db.collection('hub_settings').doc('users').get(), db.collection('hub_settings').doc('global').get().catch(() => null)]);
-      const users = u.exists ? u.data() : {}, email = (user.email || '').toLowerCase();
+      const email = (user.email || '').toLowerCase();
+      // v2026-11-30-11 訪客（Hub 開通申請 status=guest、systems 含 seeding）：只能看。下一版規則下訪客讀不到名單（permission-denied）
+      const visitor = async () => {
+        const d = await db.collection('hub_access_requests').doc(email).get().catch(() => null);
+        const x = d && d.exists ? d.data() : null;
+        return x && x.status === 'guest' && (x.systems || []).includes('seeding')
+          ? {ok: true, viewer: true, admin: false, blocked: false, name: x.name || user.displayName || email, warehouses: ALL_WH} : null;
+      };
+      let u, g;
+      try{ [u, g] = await Promise.all([db.collection('hub_settings').doc('users').get(), db.collection('hub_settings').doc('global').get().catch(() => null)]); }
+      catch(e){ if(e.code === 'permission-denied'){ const v = await visitor(); if(v) return v; return {ok: false}; } throw e; }
+      const users = u.exists ? u.data() : {};
       const rec = users[email] || Object.entries(users).find(([k]) => k.toLowerCase() === email)?.[1];
       // Hub 的超級管理員存在 hub_settings/global.admins（v2026-11-26-6 以前誤讀 superAdmins，管理員看不到刪除鈕）
       const gd = (g && g.exists && g.data()) || {}, admins = [...(gd.admins || []), ...(gd.superAdmins || [])].map(x => String(x).toLowerCase());
+      if(!rec && !admins.includes(email)){ const v = await visitor(); if(v) return v; }
       return {ok: !!rec || admins.includes(email), admin: admins.includes(email), blocked: !!(rec && (rec.blockedSystems || []).includes('seeding')), name: (rec && rec.name) || user.displayName || email,
         warehouses: ((rec && rec.warehouses) || []).map(String).filter(Boolean)};
     },
@@ -502,7 +519,7 @@ const taskShips = (t, rs) => (t.ships && t.ships.length ? t.ships : [...new Set(
 /* ================= 畫面 ================= */
 function setHeader(title, back){
   const g = me && me.guest;
-  $('#title').textContent = title; $('#backBtn').hidden = !back || (g && S.view === 'task'); $('#flagBtn').hidden = g || !S.taskId || S.view === 'login' || S.view === 'tasks';
+  $('#title').textContent = title; $('#backBtn').hidden = !back || (g && S.view === 'task'); $('#flagBtn').hidden = g || (me && me.viewer) || !S.taskId || S.view === 'login' || S.view === 'tasks';
 }
 $('#backBtn').onclick = () => {
   if(S.view === 'item' || S.view === 'slot' || S.view === 'check'){ S.view = 'round'; S.itemKey = null; S.slot = null; }
@@ -511,6 +528,12 @@ $('#backBtn').onclick = () => {
   render(); window.scrollTo(0, 0);
 };
 $('#flagBtn').onclick = () => openFlagSheet();
+// 訪客：會寫入的按鈕在點擊前就擋掉（看資料、切換畫面照常）
+const VIEWER_BLOCK = {round: '[data-pi], [data-lf]', item: '.cell[data-slot], #own, [data-lf]', slot: '.lines li, #issue, #solve', check: '.lines li, #issue, #solve'};
+document.addEventListener('click', e => {
+  if(!me || !me.viewer || !VIEWER_BLOCK[S.view] || !e.target.closest) return;
+  if(e.target.closest(VIEWER_BLOCK[S.view])){ e.preventDefault(); e.stopPropagation(); toast(VIEWER_MSG); }
+}, true);
 
 function render(){
   const app = $('#app');
@@ -545,6 +568,7 @@ function openTasks(){
 /* 完成的任務：完成那天之後自動結束（隱藏）。誰打開清單都會幫忙寫，寫失敗就下次再試 */
 const pastDone = t => !!t.doneDay && t.doneDay < todayTW();
 function autoCloseDone(ts){
+  if(me && me.viewer) return;
   ts.forEach(t => {
     if(t.status === 'closed' || !pastDone(t) || S.warned['close_' + t.id]) return;
     S.warned['close_' + t.id] = 1;
@@ -590,6 +614,7 @@ function renderTasks(app){
   const list = open.filter(t => isBig(t) === (tab === 'big'));
   const nClosed = mine.filter(t => t.status === 'closed' || pastDone(t)).length;
   app.innerHTML = `
+    ${me.viewer ? '<div class="banner" id="viewerBanner" style="background:#faeeda;color:#854F0B;font-weight:500">👀 訪客（唯讀）：可以看各倉播種進度，不能修改。分倉後由管理員在 Hub 轉成員工。</div>' : ''}
     <div class="card row"><div><div class="muted">${esc(me.name)}（${esc(me.email)}）</div>
       <div style="font-size:17px">📍 <b>${me.wh ? esc(me.wh) : '未選倉庫'}</b>${me.warehouses.length > 1 ? ' <button class="btn ghost small" id="swWh" style="display:inline-block;width:auto;padding:2px 10px;font-size:13px">切換</button>' : ''}</div></div>
       <button class="btn ghost small" id="logout" style="flex:none">登出</button></div>
@@ -619,6 +644,7 @@ const isBig = t => t.big !== undefined ? !!t.big : (t.rounds || 0) > BIG_ROUNDS;
 /* ================= 倉庫（分店）=================
    v2026-11-30-2：登入後選「今天在哪個倉」（只能選 Hub 帳號勾的倉庫），只看那個倉的任務；手機記住上次選的。
    被指派、拿到網址都不再是例外：別的倉的任務要先切換（帳號有那個倉才行）。這是畫面上的區隔，不是資料庫權限。
+   v2026-11-30-11：Hub 訪客（hub_access_requests status=guest 且勾了播種）可以選任何倉、只能看；倉庫只存在這支手機，不寫 hub_user_prefs。
    v2026-11-30-8：選擇存在雲端 hub_user_prefs/{email}（換手機也跟著走），Hub 之後登入選倉時寫同一份；手機上的 seedWh 只是讀不到雲端時的備用。
    別的系統改了倉庫：在任務清單／位置頁 → 馬上換；正在任務裡 → 不打斷，回清單才換（不然會被「要先切換倉庫」擋住）。 */
 const LS_WH = 'seedWh';
@@ -631,12 +657,12 @@ function taskAccess(t){
 function setWh(w, save = true){
   me.wh = w; try{ localStorage.setItem(LS_WH, w); }catch(e){}
   S.pendingWh = null;
-  if(save) api.setWhPref(me.email, w).catch(e => toast('倉庫選擇沒有存到雲端：' + e.message, 4000));
+  if(save && !me.viewer) api.setWhPref(me.email, w).catch(e => toast('倉庫選擇沒有存到雲端：' + e.message, 4000));
   if(S.unsubTasks){ S.unsubTasks(); S.unsubTasks = null; }   // 換倉庫要重新查任務
   S.tasks = [];
 }
 function applyRemoteWh(w){
-  if(!me || me.guest || !w || !me.warehouses.includes(w)) return;
+  if(!me || me.guest || me.viewer || !w || !me.warehouses.includes(w)) return;
   if(w === me.wh){ S.pendingWh = null; return; }
   if(S.view === 'tasks' || S.view === 'locs'){ setWh(w, false); openTasks(); toast(`倉庫已切換為「${w}」`, 4000); }
   else if(S.view !== 'login'){ S.pendingWh = w; toast(`倉庫已切換為「${w}」，回到任務清單後生效`, 4000); }
@@ -669,8 +695,8 @@ function openTask(id){
     if(taskAccess(t) !== 'ok'){ S.task = null; renderNoAccess(t); return; }
     S.task = t; S.rounds = rs; ensureLocs(t.wh);
     // 點進來（從清單或網址）就自動加入成員，之後任務會出現在他的清單
-    if(!me.guest && !joined && !(t.members || []).includes(me.email)){ joined = true; api.join(id).catch(() => {}); }
-    if(!me.guest) syncDone(t, rs);
+    if(!me.guest && !me.viewer && !joined && !(t.members || []).includes(me.email)){ joined = true; api.join(id).catch(() => {}); }
+    if(!me.guest && !me.viewer) syncDone(t, rs);
     render();
   });
 }
@@ -698,6 +724,7 @@ function renderTask(app){
         <div style="font-size:17px">完成 <b>${nDone}</b> / ${S.rounds.length} 波${flags ? `・<span class="pill warn">${flags} 筆異動</span>` : ''}${iss ? `・<span class="pill warn">${iss} 籃有問題</span>` : ''}</div></div>
         ${me.guest ? '' : '<button class="more" id="taskMore" aria-label="更多功能">⋯</button>'}</div>
       ${me.guest ? `<div class="muted" style="margin-top:4px">👷 臨時人員：${esc(me.name)}</div>` : ''}
+      ${me.viewer ? `<div class="muted" id="viewerTag" style="margin-top:4px">👀 訪客（唯讀）：只能看進度，不能撿貨、播種、檢查</div>` : ''}
       <div class="stages">${[['撿貨', pkn, pkt], ['播種', put, tot], ['檢查', ck, ckt]].map(([l, a, b]) =>
         `<span>${l}</span><div class="bar"><i style="width:${b ? a / b * 100 : 0}%${l === '檢查' ? ';background:var(--steel)' : ''}"></i></div><span class="n">${b ? Math.round(a / b * 100) : 0}%</span>`).join('')}</div></div>
     ${big ? bigOverview(t) : `<div class="list">${S.rounds.map(waveCard).join('')}</div>`}`;
@@ -1364,19 +1391,20 @@ api.onAuth(async (user, err) => {
   try{
     const pf = await api.profile(user);
     if(!pf.ok || pf.blocked){ renderLogin(`${user.email} 沒有使用權限，請聯絡管理員到 Hub 加入帳號。`); return; }
-    me = {email: (user.email || '').toLowerCase(), name: pf.name, warehouses: pf.warehouses || [], admin: !!pf.admin, wh: ''};
+    me = {email: (user.email || '').toLowerCase(), name: pf.name, warehouses: pf.warehouses || [], admin: !!pf.admin, viewer: !!pf.viewer, wh: ''};
   }catch(e){ renderLogin('讀取權限失敗：' + e.message); return; }
-  try{ const st = await api.getSettings(); me.locMgr = me.admin || (st.locAdmins || []).map(x => String(x).toLowerCase()).includes(me.email); me.locAdmins = st.locAdmins || []; }
+  if(me.viewer){ me.locMgr = false; me.locAdmins = []; }
+  else try{ const st = await api.getSettings(); me.locMgr = me.admin || (st.locAdmins || []).map(x => String(x).toLowerCase()).includes(me.email); me.locAdmins = st.locAdmins || []; }
   catch(e){ me.locMgr = me.admin; me.locAdmins = []; }
   if(!me.warehouses.length && !me.admin){ renderLogin(`${me.email} 的 Hub 帳號還沒有設定倉庫，請聯絡管理員到 Hub 勾選你所屬的倉庫。`); return; }
   // 雲端的選擇優先；讀不到（網路慢、離線）4 秒後改用這支手機上次的選擇，不卡住
-  let cloud = null; try{ cloud = await Promise.race([api.getWhPref(me.email), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 4000))]); }catch(e){ cloud = null; }
+  let cloud = null; if(!me.viewer) try{ cloud = await Promise.race([api.getWhPref(me.email), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 4000))]); }catch(e){ cloud = null; }
   let saved = ''; try{ saved = localStorage.getItem(LS_WH) || ''; }catch(e){}
   if(cloud && me.warehouses.includes(cloud)){ me.wh = cloud; try{ localStorage.setItem(LS_WH, cloud); }catch(e){} }
   else me.wh = me.warehouses.includes(saved) ? saved : me.warehouses.length === 1 ? me.warehouses[0] : '';
-  if(cloud === '' && me.wh) api.setWhPref(me.email, me.wh).catch(() => {});   // 雲端還沒有紀錄：把這支手機的選擇存上去（舊使用者不用重選）
+  if(cloud === '' && me.wh && !me.viewer) api.setWhPref(me.email, me.wh).catch(() => {});   // 雲端還沒有紀錄：把這支手機的選擇存上去（舊使用者不用重選）
   if(S.unsubPref) S.unsubPref();
-  S.unsubPref = api.watchWhPref(me.email, applyRemoteWh);
+  S.unsubPref = me.viewer ? null : api.watchWhPref(me.email, applyRemoteWh);
   const want = new URLSearchParams(location.search).get('task');
   const go = () => want ? openTask(want) : openTasks();
   if(!me.wh && me.warehouses.length) chooseWh(go); else go();
