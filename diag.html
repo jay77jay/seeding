@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>播種連線診斷</title>
+<script>window.__t0 = performance.now();</script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+<style>
+  body { font-family: -apple-system, "Noto Sans TC", sans-serif; margin: 0; padding: 16px; background: #f6f7f9; color: #222; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .sub { color: #666; font-size: 13px; margin-bottom: 12px; }
+  button { font-size: 15px; padding: 10px 14px; border-radius: 8px; border: 1px solid #2f6fdb; background: #2f6fdb; color: #fff; margin: 0 6px 8px 0; }
+  button.ghost { background: #fff; color: #2f6fdb; }
+  .card { background: #fff; border-radius: 10px; padding: 12px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  td, th { border-bottom: 1px solid #eee; padding: 6px 4px; text-align: left; vertical-align: top; }
+  td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .slow { color: #c62828; font-weight: bold; }
+  #status { font-weight: bold; margin: 8px 0; }
+</style>
+</head>
+<body>
+<h1>播種連線診斷 <span style="font-size:12px;color:#999">diag-2026-12-01-1</span></h1>
+<div class="sub">只會讀資料，不會改任何東西。請依序按「測試 A」「測試 B」「測試 C」，三個都跑完後整頁截圖給 Jay。</div>
+<div class="card">
+  <div id="who">登入中…</div>
+  <div id="status"></div>
+  <button id="login" hidden>Google 登入</button>
+  <div>
+    <button data-mode="a">測試 A（播種現在的設定）</button>
+    <button data-mode="b">測試 B（不用離線快取）</button>
+    <button data-mode="c">測試 C（長輪詢連線）</button>
+  </div>
+  <button class="ghost" id="copy">複製結果</button>
+  <button class="ghost" id="clear">清除結果</button>
+</div>
+<div id="out"></div>
+<script>
+(function(){
+  const MODES = {a: '播種現在的設定（離線快取＋多分頁同步）', b: '不用離線快取', c: '強制長輪詢、不用離線快取'};
+  const KEY = 'seedDiag';
+  const mode = new URLSearchParams(location.search).get('mode');
+  const $ = s => document.querySelector(s);
+  const sec = ms => (ms / 1000).toFixed(1) + ' 秒';
+  const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch(e) { return []; } };
+  const save = v => { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch(e) {} };
+  const status = t => { $('#status').textContent = t; };
+
+  function render(){
+    const runs = load();
+    $('#out').innerHTML = runs.map(r => `<div class="card"><b>測試 ${r.mode.toUpperCase()}：${MODES[r.mode]}</b>
+      <div class="sub">${r.when}｜${r.ua}</div>
+      <table>${r.steps.map(s => `<tr><td>${s.name}</td><td class="n ${s.ms > 3000 ? 'slow' : ''}">${s.ms == null ? '—' : sec(s.ms)}</td><td>${s.note || ''}</td></tr>`).join('')}</table></div>`).join('')
+      || '<div class="sub">還沒有結果。</div>';
+  }
+  render();
+  document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { location.href = location.pathname + '?mode=' + b.dataset.mode; });
+  $('#clear').onclick = () => { save([]); render(); };
+  $('#copy').onclick = () => {
+    const txt = load().map(r => `測試 ${r.mode.toUpperCase()} ${r.when}\n${r.ua}\n` + r.steps.map(s => `${s.name}\t${s.ms == null ? '-' : sec(s.ms)}\t${s.note || ''}`).join('\n')).join('\n\n');
+    (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => alert('已複製'), () => prompt('請手動複製', txt));
+  };
+
+  const tSdk = performance.now();
+  firebase.initializeApp({
+    apiKey: "AIzaSyBmb_51Pq-QatHwKkcrNlKw0B6e8YmKAsw",
+    authDomain: "ezfun-warehouse-billing.firebaseapp.com",
+    projectId: "ezfun-warehouse-billing",
+    storageBucket: "ezfun-warehouse-billing.firebasestorage.app",
+    messagingSenderId: "175590672953",
+    appId: "1:175590672953:web:6304ddce7b45b191529be8"
+  });
+  const auth = firebase.auth(), db = firebase.firestore();
+  if (mode === 'c') db.settings({experimentalForceLongPolling: true, experimentalAutoDetectLongPolling: false, merge: true});
+  if (mode === 'a') db.enablePersistence({synchronizeTabs: true}).catch(() => {});
+
+  $('#login').onclick = () => auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(e => alert('登入失敗：' + (e.code || e.message)));
+
+  let first = true;
+  auth.onAuthStateChanged(user => {
+    const tAuth = performance.now();
+    if (!user) { $('#who').textContent = '還沒登入'; $('#login').hidden = false; first = false; return; }
+    $('#login').hidden = true;
+    $('#who').textContent = '登入：' + user.email;
+    if (mode && MODES[mode]) run(user, first ? tAuth : null).catch(e => status('出錯：' + (e.code || e.message)));
+    else status('請按下面的「測試 A」開始');
+    first = false;
+  });
+
+  // 等第一次「從伺服器來的」快照（不是本機快取）
+  function firstServer(ref, opts){
+    return new Promise((resolve, reject) => {
+      const t = performance.now(); let tAny = null, n = 0;
+      const un = ref.onSnapshot({includeMetadataChanges: true}, s => {
+        if (tAny == null) tAny = performance.now() - t;
+        if (!s.metadata.fromCache) { un(); resolve({any: tAny, server: performance.now() - t, snap: s}); }
+      }, e => { un(); reject(e); });
+      setTimeout(() => { un(); resolve({any: tAny, server: null, snap: null}); }, 60000);
+    });
+  }
+  const size = o => { try { return Math.round(JSON.stringify(o).length / 1024) + ' KB'; } catch(e) { return ''; } };
+
+  async function run(user, tAuth){
+    const steps = [], add = (name, ms, note) => { steps.push({name, ms, note}); };
+    add('載入 Firebase 程式', tSdk - window.__t0);
+    add('登入狀態確認', tAuth == null ? null : tAuth - tSdk, tAuth == null ? '登入後才開始量' : '');
+    status('讀取名單…');
+    let t = performance.now();
+    const [u, g] = await Promise.all([db.collection('hub_settings').doc('users').get(), db.collection('hub_settings').doc('global').get()]);
+    add('讀名單＋全域設定（第一次連線）', performance.now() - t, size(u.data()));
+    const email = (user.email || '').toLowerCase(), users = u.data() || {};
+    const rec = users[email] || Object.entries(users).find(([k]) => k.toLowerCase() === email)?.[1] || {};
+    let wh = ''; try { wh = localStorage.getItem('seedWh') || ''; } catch(e) {}
+    if (!wh) wh = (rec.warehouses || [])[0] || '汐止倉';
+
+    status('讀任務清單…');
+    const r1 = await firstServer(db.collection('seeding_tasks').where('wh', '==', wh));
+    const tasks = r1.snap ? r1.snap.docs.map(d => ({id: d.id, ...d.data()})) : [];
+    add('任務清單（' + wh + '）', r1.server, `${tasks.length} 筆${r1.any != null && r1.server != null && r1.any < r1.server ? '，快取 ' + sec(r1.any) : ''}`);
+
+    const task = tasks.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
+    if (task) {
+      for (const label of ['打開任務（第一次）', '再打開一次（切換回來）']) {
+        status(label + '…');
+        const tt = performance.now();
+        const [a, b] = await Promise.all([firstServer(db.collection('seeding_tasks').doc(task.id)), firstServer(db.collection('seeding_tasks').doc(task.id).collection('rounds'))]);
+        const rs = b.snap ? b.snap.docs.map(d => d.data()) : [];
+        add(label, (a.server == null || b.server == null) ? null : performance.now() - tt, `${rs.length} 波，${size(rs)}${b.any != null ? '，先出現 ' + sec(b.any) : ''}`);
+      }
+    } else add('打開任務', null, '這個倉庫沒有任務，略過');
+    add('總共', performance.now() - window.__t0);
+
+    const runs = load().filter(r => r.mode !== mode);
+    runs.push({mode, when: new Date().toLocaleString('zh-TW', {timeZone: 'Asia/Taipei'}), ua: navigator.userAgent.replace(/^Mozilla\/5\.0 /, '').slice(0, 120), steps});
+    runs.sort((a, b) => a.mode.localeCompare(b.mode));
+    save(runs); render();
+    status('測試 ' + mode.toUpperCase() + ' 完成' + (mode === 'c' ? '，請整頁截圖給 Jay' : '，請按下一個測試'));
+  }
+})();
+</script>
+</body>
+</html>
