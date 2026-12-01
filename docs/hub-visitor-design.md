@@ -1,7 +1,7 @@
 # 設計：Hub 開通申請與訪客
 
 給改 Hub 的 session（repo `melvinliao/ezfun-warehouse`，檔案 `ezfun-hub/public/index.html`）照著做。提案人：Jay。日期：2026-11-30。
-規則草稿 `firestore.rules.next`、測試 `tests/rules-next.test.mjs`（69 項，2026-11-30 模擬器全過）都在這個 repo。前情見 `docs/hub-membership-proposal.md`。
+規則 `firestore.rules`（2026-12-01 已發布）、測試 `tests/rules.test.mjs`（69 項，2026-11-30 模擬器全過）都在這個 repo。前情見 `docs/hub-membership-proposal.md`。
 
 ## 要解決的問題
 Hub 拿掉自動登記以後（hub-2026-11-30-1），不在名單的人登入只看到「這個帳號還沒有開通，請把 email 傳給管理員」。新人得自己找 Jay／Melvin 傳 email，管理員再手動打字新增，容易打錯，也不知道誰在等。
