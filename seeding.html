@@ -49,6 +49,7 @@ main{max-width:720px;margin:0 auto;padding:12px}
 .stages .bar{margin:0}
 .stages .n{color:var(--mute);font-variant-numeric:tabular-nums;text-align:right}
 .loc{color:var(--steel);font-weight:700;font-size:15px}
+.sticky .loc{font-size:22px}
 .locbtn{border:1px solid var(--line);background:#fff;border-radius:6px;font-size:12px;padding:2px 8px;margin-left:6px;color:var(--steel);cursor:pointer;vertical-align:middle}
 table.lt{width:100%;border-collapse:collapse;font-size:13px}
 table.lt td,table.lt th{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left;vertical-align:top}
@@ -140,8 +141,9 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
 /* 播種配貨（手機）
    資料：Firestore ezfun-warehouse-billing
      seeding_tasks/{taskId}            任務：name、project、wh（倉庫中文名，例如 汐止倉）、ships[]（這個任務含的物流）、createdBy、assignees[]、members[]（指派＋開過網址的人）、status、rounds、orders
+                                       v2026-12-02-1：client（只查這個客戶的位置；沒有＝查整倉）、showLoc（false＝不顯示位置、撿貨依品名排）
                                        舊任務的 ship 是 order-batcher「物流上傳」的設定，不一定是訂單實際的物流，不再顯示
-     seeding_tasks/{taskId}/rounds/{r} 每波（最多 50 籃）：ship（整波只有一家物流時才有）、ships[]、orders[{slot,seq,id,name,p3,note,ship,items[{k,name,sku,qty}]}]
+     seeding_tasks/{taskId}/rounds/{r} 每波（最多 50 籃）：ship（整波只有一家物流時才有）、ships[]、orders[{slot,seq,id,name,p3,note,ship,items[{k,name,sku,qty,isNew}]}]（isNew：發布時標成新品、還沒有位置）
                                        v2026-11-30-8：order-batcher 沒勾「依物流分段」時一波會混多家物流，每籃的 ship 標在籃子上
         picked{ 商品雜湊: {by,byName,at,item} }    撿貨：這一波要的數量已經撿齊（要撿的數量扣掉取消、優先訂單與已配籃）
         log 的 checked：每一籃核對完成時記一筆（誰、哪一籃）
@@ -150,7 +152,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
         owners{ 商品雜湊: {email,name,at,item} }  誰負責這個商品（不擋人，只提醒）
         flags{ 籃號: {type:'cancel'|'priority',...} }、issues{ 籃號: {type:'short'|'extra'|'wrong',note,...} }
      seeding_tasks/{taskId}/log        取消／優先／問題等異動紀錄
-     seeding_locations/{倉庫__客戶}      商品位置表（從 SG 庫存匯出檔上傳）：wh、client、skus[]、locs[]（同索引對應）、count、updatedAt/By；上傳時檔案裡有的客戶整份換新
+     seeding_locations/{倉庫__客戶}      商品位置表（從 SG 庫存匯出檔上傳）：wh、client、skus[]、locs[]、names[]（同索引對應）、noLoc[]／noLocNames[]（SG 有、還沒貨架的 SKU）、count、updatedAt/By；上傳時檔案裡有的客戶整份換新
      seeding_loc_fixes/{auto}           現場位置修正：wh、sku、name、oldLoc、newLoc、status(open|fixed|replaced)、by/byName/at、taskId/taskName、fixedBy/fixedByName/fixedAt
                                         open 的修正優先於位置表；主管在 SG 改好後勾「已在 SG 修正」，或之後上傳的位置檔已是新位置時自動結案
      seeding_invites/{邀請碼}            臨時人員 QR Code：taskId、taskName、wh、active、createdBy/ByName、at；停用＝active false（臨時人員立刻失去權限）
@@ -167,7 +169,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      過了 doneDay 那天 → 清單打開時自動 status:'closed'（隱藏）
      已自動結束的任務 → 發布者或 Hub 管理員打開清單時，跳窗詢問是否先下載人員統計，再刪除（可選「先保留」，當天不再問）
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-11-30-11';
+const SEED_VERSION = '2026-12-02-1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -433,21 +435,31 @@ const locDocId = (wh, client) => `${wh}__${client}`.replace(/\//g, '／').slice(
 function ensureLocs(wh){
   if(!wh || S.loc.wh === wh) return;
   if(S.loc.unsub) S.loc.unsub();
-  S.loc = {wh, unsub: null, base: new Map(), fix: new Map(), groups: []};
+  S.loc = {wh, unsub: null, base: new Map(), byClient: new Map(), fix: new Map(), groups: []};
   let warned = false;
   S.loc.unsub = api.watchLocs(wh, (groups, fixes) => {
-    const base = new Map();
-    groups.forEach(g => (g.skus || []).forEach((k, i) => { const v = (g.locs || [])[i]; if(!v) return; const old = base.get(k); base.set(k, old && old !== v ? `${old}、${v}` : v); }));
+    const base = new Map(), byClient = new Map();   // byClient：任務有指定客戶時只查這個客戶的位置，不會撞到別家同 SKU（v2026-12-02-1）
+    groups.forEach(g => { const cm = byClient.get(g.client) || new Map(); byClient.set(g.client, cm);
+      (g.skus || []).forEach((k, i) => { const v = (g.locs || [])[i]; if(!v) return; const old = base.get(k); base.set(k, old && old !== v ? `${old}、${v}` : v); cm.set(k, v); }); });
     const fix = new Map(); fixes.sort((a, b) => a.at - b.at).forEach(f => fix.set(f.sku, f));
-    Object.assign(S.loc, {base, fix, groups});
-    if(S.view === 'round' || S.view === 'locs') render();
+    Object.assign(S.loc, {base, byClient, fix, groups});
+    if(['round', 'locs', 'item', 'slot', 'check'].includes(S.view)) render();
   }, e => { if(!warned){ warned = true; toast('讀取位置表失敗：' + e.message, 5000); } });
 }
+// 任務設定不顯示位置（showLoc:false）時一律沒有位置：撿貨依品名排；有指定客戶（client）時只查該客戶，舊任務沒有客戶照查整倉
+const locHidden = () => !!(S.task && S.task.showLoc === false);
 function locOf(sku){
-  if(!sku) return {loc: '', fixed: null};
+  if(!sku || locHidden()) return {loc: '', fixed: null};
   const f = S.loc.fix.get(sku);
-  return f ? {loc: f.newLoc, fixed: f} : {loc: S.loc.base.get(sku) || '', fixed: null};
+  if(f) return {loc: f.newLoc, fixed: f};
+  const c = S.task && S.task.client, m = c ? S.loc.byClient.get(c) : S.loc.base;
+  return {loc: (m && m.get(sku)) || '', fixed: null};
 }
+// 位置與商品編號的顯示（v2026-12-02-1）：撿貨以外的畫面也要有，商品從貨架拿下來後常常只能靠位置或編號認
+const locTag = sku => { const l = locOf(sku); return l.loc ? `<span class="loc">📍 ${esc(l.loc)}</span>${l.fixed ? ' <span class="pill warn">現場修正</span>' : ''}` : ''; };
+const newTag = it => it.isNew && !locHidden() && !locOf(it.sku).loc ? '<span class="pill warn">新品・尚無位置</span>' : '';
+const itemSub = it => [it.sku ? esc(it.sku) : '', locTag(it.sku) || newTag(it)].filter(Boolean).join('・');
+const itemTxt = it => esc(it.name) + (it.sku ? `（${esc(it.sku)}）` : '');
 function locKey(loc){
   const t = String(loc || '').trim(); if(!t) return [2];
   const m = t.match(/([A-Za-z])(\d+)/);
@@ -488,7 +500,7 @@ function pickList(r){
   const m = new Map();
   (r.orders || []).forEach(o => o.items.forEach(it => {
     const key = itemKeyOf(it);
-    if(!m.has(key)) m.set(key, {key, name: it.name, sku: it.sku, all: 0, cancel: 0, pri: 0, placed: 0, need: 0, baskets: 0});
+    if(!m.has(key)) m.set(key, {key, name: it.name, sku: it.sku, isNew: !!it.isNew, all: 0, cancel: 0, pri: 0, placed: 0, need: 0, baskets: 0});
     const p = m.get(key), q = Number(it.qty) || 0;
     p.all += q;
     if(isCancel(r, o.slot)) p.cancel += q;
@@ -930,7 +942,7 @@ function renderRound(app, r){
       + `<p class="muted" style="margin:0 0 8px">先把這一波要的商品撿齊：撿齊一種就點一下打勾，大家都看得到。右邊數字是<b>還要撿的件數</b>，已扣掉優先、取消的訂單和已經放進籃子的。數量不夠的話照撿，配完到「檢查」回報缺件。</p>`
       + `<ul class="lines">${ps.map((p, i) => { const pd = pickedOf(r, p.key), ls = less(p);
         if(!p.need) return `<li class="put" style="opacity:.5;cursor:default"><span class="ck">－</span><span class="n">${esc(p.name)}<br><span class="muted">不用撿：共 ${p.all}，${esc(ls.join('、'))}</span></span><span class="q">0</span></li>`;
-        return `<li class="${pd ? 'put' : ''}" data-pi="${i}"><span class="ck">${pd ? '✓' : ''}</span><span class="n">${p.loc ? `<span class="loc">📍 ${esc(p.loc)}</span>${p.locFixed ? ' <span class="pill warn">現場修正</span>' : ''}<br>` : ''}${esc(p.name)}<br><span class="muted">${p.sku ? esc(p.sku) + '・' : ''}${p.baskets} 籃${ls.length ? `・共 ${p.all}，扣${esc(ls.join('、'))}` : ''}${pd ? `・${esc(pd.byName || pd.by)} ${fmtTime(pd.at)}` : ''}</span>${p.sku ? `<button class="locbtn" data-lf="${i}">${p.loc ? '位置不對' : '填位置'}</button>` : ''}</span><span class="q">${p.need}</span></li>`; }).join('')}</ul>`;
+        return `<li class="${pd ? 'put' : ''}" data-pi="${i}"><span class="ck">${pd ? '✓' : ''}</span><span class="n">${p.loc ? `<span class="loc">📍 ${esc(p.loc)}</span>${p.locFixed ? ' <span class="pill warn">現場修正</span>' : ''}<br>` : newTag(p) ? newTag(p) + '<br>' : ''}${esc(p.name)}<br><span class="muted">${p.sku ? esc(p.sku) + '・' : ''}${p.baskets} 籃${ls.length ? `・共 ${p.all}，扣${esc(ls.join('、'))}` : ''}${pd ? `・${esc(pd.byName || pd.by)} ${fmtTime(pd.at)}` : ''}</span>${p.sku && !locHidden() ? `<button class="locbtn" data-lf="${i}">${p.loc ? '位置不對' : '填位置'}</button>` : ''}</span><span class="q">${p.need}</span></li>`; }).join('')}</ul>`;
     app.innerHTML = roundHead(r) + body;
     app.querySelectorAll('[data-m]').forEach(b => b.onclick = () => { S.mode = b.dataset.m; render(); });
     app.querySelectorAll('[data-lf]').forEach(b => b.onclick = e => { e.stopPropagation(); fixSheet(ps[Number(b.dataset.lf)]); });
@@ -946,7 +958,7 @@ function renderRound(app, r){
       + `<p class="muted" style="margin:0 0 8px">一人負責一種商品：點進商品按「我負責」，大家就看得到誰在放什麼。</p>`
       + `<div class="list">${productsOf(r).map(p => { const ow = ownerOf(r, p.key);
         return `<div class="item ${p.put === p.total ? 'done' : ''}" data-k="${esc(p.key)}"><div class="main"><div class="t">${esc(p.name)}</div>
-        <div class="s">${p.sku ? esc(p.sku) + '・' : ''}${p.total} 籃・共 ${p.units} 件・已放 ${p.put}</div>
+        <div class="s">${itemSub(p) ? itemSub(p) + '・' : ''}${p.total} 籃・共 ${p.units} 件・已放 ${p.put}</div>
         ${ow ? `<div class="s"><span class="pill ${ow.email === me.email ? 'ok' : 'pri'}">👤 ${esc(ow.email === me.email ? '我負責' : ow.name)}</span></div>` : ''}</div>
         <span class="big" style="font-size:22px">${p.units}</span></div>`; }).join('')}</div>`;
   }else if(S.mode === 'slot'){
@@ -1012,7 +1024,7 @@ function renderItem(app, r){
   const needMap = new Map(p.need.map(n => [n.slot, n]));
   const left = p.total - p.put, ow = ownerOf(r, p.key), mine = ow && ow.email === me.email;
   app.innerHTML = `
-    <div class="sticky"><div class="big">${esc(p.name)}</div>
+    <div class="sticky">${locTag(p.sku) ? `<div style="font-size:20px">${locTag(p.sku)}</div>` : ''}<div class="big">${esc(p.name)}</div>
       <div class="muted">${p.sku ? esc(p.sku) + '・' : ''}共 ${p.units} 件・${left ? `還有 <b>${left}</b> 籃要放` : '這個商品放完了'}</div>
       <div class="row" style="margin-top:6px"><span class="muted">${ow ? `👤 ${esc(mine ? '我負責' : ow.name + ' 負責中')}` : '還沒有人負責'}</span>
         <button class="btn ${mine ? 'ghost' : ''} small" id="own" style="flex:none">${mine ? '取消負責' : (ow ? '改成我負責' : '我負責')}</button></div></div>
@@ -1069,7 +1081,7 @@ function renderSlot(app, r){
   const cancel = isCancel(r, o.slot), nav = slotNav(r, o);
   app.innerHTML = slotHeader(r, o, false) + `
     <ul class="lines">${o.items.map(it => { const put = !!(r.placed || {})[pkey(o.slot, it.k)];
-      return `<li class="${put ? 'put' : ''}" data-k="${it.k}"><span class="ck">${put ? '✓' : ''}</span><span class="n">${esc(it.name)}${it.sku ? `<br><span class="muted">${esc(it.sku)}</span>` : ''}</span><span class="q">×${esc(it.qty)}</span></li>`; }).join('')}</ul>` + nav.html;
+      return `<li class="${put ? 'put' : ''}" data-k="${it.k}"><span class="ck">${put ? '✓' : ''}</span><span class="n">${esc(it.name)}${itemSub(it) ? `<br><span class="muted">${itemSub(it)}</span>` : ''}</span><span class="q">×${esc(it.qty)}</span></li>`; }).join('')}</ul>` + nav.html;
   app.querySelectorAll('.lines li').forEach(el => el.onclick = () => {
     if(cancel) return toast('這張單已取消');
     const k = pkey(o.slot, el.dataset.k), on = !(r.placed || {})[k];
@@ -1095,7 +1107,7 @@ function renderCheck(app, r){
     + `<p class="muted" style="margin:0 0 8px">籃子裡的商品對上一項就點一下劃掉，會用你登入的帳號記錄是誰核對的。</p>
     <ul class="lines">${o.items.map(it => { const ck = (r.checked || {})[pkey(o.slot, it.k)];
       const multi = Number(it.qty) > 1;
-      return `<li class="${ck ? 'put chk' : ''}" data-k="${it.k}"><span class="ck">${ck ? '✓' : ''}</span><span class="n">${esc(it.name)}${it.sku ? `<br><span class="muted">${esc(it.sku)}</span>` : ''}</span>`
+      return `<li class="${ck ? 'put chk' : ''}" data-k="${it.k}"><span class="ck">${ck ? '✓' : ''}</span><span class="n">${esc(it.name)}${itemSub(it) ? `<br><span class="muted">${itemSub(it)}</span>` : ''}</span>`
         + (multi ? `<span class="q multi ${ck ? 'ok' : ''}">×<b>${esc(it.qty)}</b>${ck && ck.qty ? `<span class="qby">已數 ${esc(ck.byName || ck.by)}</span>` : ''}</span>` : `<span class="q">×${esc(it.qty)}</span>`) + `</li>`; }).join('')}</ul>
     ` + nav.html
     + `<div style="margin-top:12px">${x ? '<button class="btn" id="solve">問題已解決</button>' : '<button class="btn danger" id="issue">有問題</button>'}</div>`;
@@ -1130,7 +1142,7 @@ function renderCheck(app, r){
 function openQtySheet(r, o, it, onOk){
   const m = $('#modal'), sh = $('#sheet'); m.hidden = false;
   sh.innerHTML = `<div class="row" style="margin-bottom:6px"><b style="font-size:18px">${o.slot} 號籃・數量確認</b><button class="btn ghost small" id="mClose" style="flex:none">關閉</button></div>
-    <div style="font-size:18px;text-align:center">${esc(it.name)}${it.sku ? `<br><span class="muted">${esc(it.sku)}</span>` : ''}</div>
+    <div style="font-size:18px;text-align:center">${esc(it.name)}${itemSub(it) ? `<br><span class="muted">${itemSub(it)}</span>` : ''}</div>
     <div class="qbig">${esc(it.qty)} 件</div>
     <p style="text-align:center;margin:0 0 12px;font-size:17px">這項要 <b>${esc(it.qty)}</b> 件，數過了嗎？</p>
     <button class="btn" id="qOk" style="background:var(--steel);color:#fff">數過了，${esc(it.qty)} 件</button>
@@ -1168,7 +1180,7 @@ function openFindSheet(){
   const draw = () => {
     const rs = scopeRounds();
     const prods = new Map();
-    rs.forEach(r => (r.orders || []).forEach(o => { if(isCancel(r, o.slot)) return; o.items.forEach(it => { const k = itemKeyOf(it); if(!prods.has(k)) prods.set(k, {k, name: it.name, n: 0}); prods.get(k).n++; }); }));
+    rs.forEach(r => (r.orders || []).forEach(o => { if(isCancel(r, o.slot)) return; o.items.forEach(it => { const k = itemKeyOf(it); if(!prods.has(k)) prods.set(k, {k, name: it.name, sku: it.sku, n: 0}); prods.get(k).n++; }); }));
     const plist = [...prods.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant'));
     const v = F.q.toLowerCase(), C = F.picked;
     const hits = [];
@@ -1185,13 +1197,13 @@ function openFindSheet(){
       <div class="seg"><button data-s="round" class="${F.scope === 'round' ? 'on' : ''}" ${round() ? '' : 'disabled'}>這一波</button><button data-s="task" class="${F.scope === 'task' ? 'on' : ''}">整個任務</button></div>
       <input class="search" id="fq" placeholder="託運單上的姓名、訂單編號、末三碼或單序" autocomplete="off" value="${esc(F.q)}">
       <div class="muted" style="margin:10px 0 4px">或點選籃子裡看到的商品（只列${F.scope === 'round' ? '這一波' : '這個任務'}出現的）：</div>
-      <div class="chips">${plist.map(p => `<button class="chip ${C.has(p.k) ? 'on' : ''}" data-p="${esc(p.k)}">${esc(p.name)}</button>`).join('')}</div>
+      <div class="chips">${plist.map(p => `<button class="chip ${C.has(p.k) ? 'on' : ''}" data-p="${esc(p.k)}">${itemTxt(p)}</button>`).join('')}</div>
       ${C.size ? `<button class="btn ghost small" id="fclear" style="margin-top:6px">清除商品選擇</button>` : ''}
       <div class="muted" style="margin:12px 0 6px">${v || C.size ? `找到 ${hits.length} 籃${C.size ? `（完全符合 ${hits.filter(h => h.exact).length}）` : ''}，已檢查過的排在最後` : '輸入或點選商品後會列出候選籃子'}</div>
       <div class="list">${hits.slice(0, 40).map((h, i) => `<div class="item ${h.b.done && !h.b.issue ? 'done' : ''}" data-h="${i}"><div class="main">
         <div class="t">${F.scope === 'task' ? `第 ${h.r.no} 波 ` : ''}${h.o.slot} 號籃・${esc(h.o.name)}</div>
         <div class="s">單序 ${h.o.seq}・${esc(h.o.id)}・末三碼 ${esc(h.o.p3)}${shipO(h.r, h.o) ? '・' + esc(shipO(h.r, h.o)) : ''}</div>
-        <div class="s">${h.o.items.map(it => esc(it.name) + '×' + esc(it.qty)).join('、')}</div>
+        <div class="s">${h.o.items.map(it => itemTxt(it) + '×' + esc(it.qty)).join('、')}</div>
         <div class="s">${C.size ? `<span class="pill ${h.exact ? 'ok' : ''}">${h.exact ? '完全符合' : '還有其他商品'}</span> ` : ''}${h.b.issue ? '<span class="pill warn">有問題</span>' : h.b.done ? '<span class="pill">已檢查</span>' : h.b.c ? `<span class="pill pri">檢查中 ${h.b.c}/${h.b.n}</span>` : ''}</div></div></div>`).join('')}</div>`;
     sh.querySelectorAll('[data-s]').forEach(bt => bt.onclick = () => { F.scope = bt.dataset.s; draw(); });
     const fq = $('#fq'); fq.oninput = () => { F.q = fq.value.trim(); const pos = fq.selectionStart; draw(); const n = $('#fq'); n.focus(); n.setSelectionRange(pos, pos); };
@@ -1261,15 +1273,16 @@ async function uploadLocFile(file){
     const hi = aoa.slice(0, 10).findIndex(r => r.some(c => /sku/i.test(String(c))));
     if(hi < 0) throw new Error('找不到 SKU 欄（表頭要有「庫存SKU」或「SKU」）');
     const hd = aoa[hi].map(c => String(c).trim()), col = re => hd.findIndex(h => re.test(h));
-    const cS = col(/sku/i), cL = col(/貨架|儲位|位置/), cW = col(/倉庫/), cC = col(/客戶/);
+    const cS = col(/sku/i), cL = col(/貨架|儲位|位置/), cW = col(/倉庫/), cC = col(/客戶/), cN = col(/商品名稱|品名/);
     if(cL < 0) throw new Error('找不到貨架欄（表頭要有「貨架」「儲位」或「位置」）');
     const gs = new Map(); let skipped = 0, denied = new Set();
     aoa.slice(hi + 1).forEach(r => {
       const sku = String(r[cS] || '').trim(), loc = String(r[cL] || '').trim(); if(!sku) return;
       const wh = (cW >= 0 && String(r[cW] || '').trim()) || me.wh, client = (cC >= 0 && String(r[cC] || '').trim()) || '（未分客戶）';
       if(!me.admin && !me.warehouses.includes(wh)){ denied.add(wh); return; }
-      const k = wh + '\u0001' + client; if(!gs.has(k)) gs.set(k, {wh, client, m: new Map()});
+      const k = wh + '\u0001' + client; if(!gs.has(k)) gs.set(k, {wh, client, m: new Map(), n: new Map()});
       const g = gs.get(k); if(!g.m.has(sku)) g.m.set(sku, []);
+      if(cN >= 0 && !g.n.has(sku)) g.n.set(sku, String(r[cN] || '').trim());   // 品名：order-batcher 用來推薦廠商寫錯的 SKU
       if(!loc){ skipped++; return; }
       if(!g.m.get(sku).includes(loc)) g.m.get(sku).push(loc);
     });
@@ -1280,7 +1293,9 @@ async function uploadLocFile(file){
     msg('上傳中…'); const now = Date.now();
     for(const g of gs.values()){
       const ks = [...g.m.keys()].filter(k => g.m.get(k).length);
-      await api.saveLocGroup({wh: g.wh, client: g.client, skus: ks, locs: ks.map(k => g.m.get(k).join('、')), count: ks.length, updatedAt: now, updatedBy: me.email, updatedByName: me.name});
+      // noLoc：SG 有這個 SKU、但還沒有貨架（新品）；names：品名（檔案有品名欄才有）。order-batcher 發布播種時用來檢查 SKU 是否正確
+      const nl = [...g.m.keys()].filter(k => !g.m.get(k).length);
+      await api.saveLocGroup({wh: g.wh, client: g.client, skus: ks, locs: ks.map(k => g.m.get(k).join('、')), names: ks.map(k => g.n.get(k) || ''), noLoc: nl, noLocNames: nl.map(k => g.n.get(k) || ''), count: ks.length, updatedAt: now, updatedBy: me.email, updatedByName: me.name});
     }
     // 自動結案：上傳的新位置已經跟現場修正一樣，代表 SG 改好了
     let auto = 0;
@@ -1355,7 +1370,7 @@ function openFlagSheet(){
     }));
     $('#hits').innerHTML = hits.slice(0, 30).map(({r, o}, i) => { const f = flagOf(r, o.slot);
       return `<div class="card" style="margin:0"><div><b>第 ${r.no} 波 ${o.slot} 號籃</b>・單序 ${o.seq}・${esc(o.name)}（${esc(o.p3)}）</div>
-        <div class="muted">${esc(o.id)}・${o.items.map(it => esc(it.name) + '×' + esc(it.qty)).join('、')}</div>
+        <div class="muted">${esc(o.id)}・${o.items.map(it => itemTxt(it) + '×' + esc(it.qty)).join('、')}</div>
         ${f ? `<div style="margin:4px 0"><span class="pill ${f.type === 'cancel' ? 'warn' : 'pri'}">${f.type === 'cancel' ? '已取消' : '優先'}</span> <span class="muted">${esc(f.byName || f.by)} ${fmtTime(f.at)}</span></div>` : ''}
         <div class="row" style="margin-top:8px">
           <button class="btn danger small" data-i="${i}" data-t="cancel">取消</button>
