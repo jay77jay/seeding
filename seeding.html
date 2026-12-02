@@ -152,7 +152,8 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
         owners{ 商品雜湊: {email,name,at,item} }  誰負責這個商品（不擋人，只提醒）
         flags{ 籃號: {type:'cancel'|'priority',...} }、issues{ 籃號: {type:'short'|'extra'|'wrong',note,...} }
      seeding_tasks/{taskId}/log        取消／優先／問題等異動紀錄
-     seeding_locations/{倉庫__客戶}      商品位置表（從 SG 庫存匯出檔上傳）：wh、client、skus[]、locs[]、names[]（同索引對應）、noLoc[]／noLocNames[]（SG 有、還沒貨架的 SKU）、count、updatedAt/By；上傳時檔案裡有的客戶整份換新
+     seeding_locations/{倉庫__客戶}      商品位置表（從 SG 庫存匯出檔上傳）：wh、client、skus[]、locs[]、names[]（同索引對應）、count、noLocCount、updatedAt/By；超過 LOC_PART 個 SKU 拆成 {倉庫__客戶__p2}…（Firestore 一份文件最多 40,000 筆索引）。
+                                        還沒貨架的 SKU 另存 {倉庫__客戶__n1}…：whN（不是 wh，手機不會讀到）、client、noLoc[]、noLocNames[]。上傳時檔案裡有的客戶整份換新、多餘的分份刪除
      seeding_loc_fixes/{auto}           現場位置修正：wh、sku、name、oldLoc、newLoc、status(open|fixed|replaced)、by/byName/at、taskId/taskName、fixedBy/fixedByName/fixedAt
                                         open 的修正優先於位置表；主管在 SG 改好後勾「已在 SG 修正」，或之後上傳的位置檔已是新位置時自動結案
      seeding_invites/{邀請碼}            臨時人員 QR Code：taskId、taskName、wh、active、createdBy/ByName、at；停用＝active false（臨時人員立刻失去權限）
@@ -169,7 +170,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      過了 doneDay 那天 → 清單打開時自動 status:'closed'（隱藏）
      已自動結束的任務 → 發布者或 Hub 管理員打開清單時，跳窗詢問是否先下載人員統計，再刪除（可選「先保留」，當天不再問）
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-02-1';
+const SEED_VERSION = '2026-12-02-2';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -270,7 +271,12 @@ function fireApi(){
       const u2 = db.collection('seeding_loc_fixes').where('wh', '==', wh).where('status', '==', 'open').onSnapshot(qs => { g2 = true; fixes = qs.docs.map(d => ({id: d.id, ...d.data()})); push(); }, e => { g2 = true; push(); err(e); });
       return () => { u1(); u2(); };
     },
-    saveLocGroup(g){ return db.collection('seeding_locations').doc(locDocId(g.wh, g.client)).set(g); },
+    // 逐份寫（索引也算進單次寫入 10MB 上限，大客戶不能一次 batch 寫完），都寫完才刪這次沒用到的舊分份
+    async saveLocGroup(wh, client, docs){
+      const c = db.collection('seeding_locations'), old = await c.where('client', '==', client).get(), keep = new Set(docs.map(d => d.id));
+      for(const d of docs) await c.doc(d.id).set(d.data);
+      for(const d of old.docs){ const x = d.data(); if((x.wh || x.whN) === wh && !keep.has(d.id)) await d.ref.delete(); }
+    },
     addFix(x){ return db.collection('seeding_loc_fixes').add(x); },
     updateFix(id, patch){ return db.collection('seeding_loc_fixes').doc(id).update(patch); },
     async listFixes(wh){ const qs = await db.collection('seeding_loc_fixes').where('wh', '==', wh).get(); return qs.docs.map(d => ({id: d.id, ...d.data()})).sort((a, b) => b.at - a.at); },
@@ -331,7 +337,7 @@ function demoApi(){
   const setPath = (obj, path, v) => { const ks = path.split('.'); let o = obj; ks.slice(0,-1).forEach(k => o = o[k] = o[k] || {}); if(v === null) delete o[ks.at(-1)]; else o[ks.at(-1)] = v; };
   const prefs = {}, prefSubs = new Set();
   const setPref = (email, wh) => { prefs[email] = wh; prefSubs.forEach(f => f()); };
-  window.__demo = {task, rounds, emit, setPref};   // __demo.setPref('me@test', '東門倉') 模擬在 Hub 換倉
+  window.__demo = {task, rounds, emit, setPref, locDocs};   // __demo.setPref('me@test', '東門倉') 模擬在 Hub 換倉
   return {
     onAuth(cb){ authCb = cb; setTimeout(() => cb(joinDemo ? guestUser : {email:'me@test', displayName:'測試員'}), 0); },
     login(){}, async logout(){ if(joinDemo){ guestUser = null; authCb(null); return; } location.reload(); },
@@ -345,7 +351,11 @@ function demoApi(){
     async getRounds(tid){ return pick(tid)[1].map(r => JSON.parse(JSON.stringify(r))); },
     async deleteTask(tid){ pick(tid)[0].deleted = true; emit(); },
     watchLocs(wh, cb){ const f = () => cb([...locDocs.values()].filter(d => d.wh === wh).map(d => ({...d})), fixes.filter(x => x.wh === wh && x.status === 'open').map(x => ({...x}))); subs.add(f); f(); return () => subs.delete(f); },
-    async saveLocGroup(g){ locDocs.set(locDocId(g.wh, g.client), {...g}); emit(); },
+    async saveLocGroup(wh, client, docs){
+      const keep = new Set(docs.map(d => d.id));
+      [...locDocs].forEach(([id, x]) => { if(x.client === client && (x.wh || x.whN) === wh && !keep.has(id)) locDocs.delete(id); });
+      docs.forEach(d => locDocs.set(d.id, {...d.data})); emit();
+    },
     async addFix(x){ fixes.push({...x, id: 'f' + fixes.length}); emit(); },
     async updateFix(id, patch){ Object.assign(fixes.find(x => x.id === id), patch); emit(); },
     async listFixes(wh){ return fixes.filter(x => x.wh === wh).map(x => ({...x})).sort((a, b) => b.at - a.at); },
@@ -432,6 +442,18 @@ function byName(a, b){
    排序：標準編號 A142＝A1 架第 4 層第 2 格，依 架→層→格，「上」在「下」前；只寫區域（馥芙區）的排後面、同區一起；沒位置的最後。
    一波裡沒有任何標準編號（全部是區域或空白）就整波照品名。 */
 const locDocId = (wh, client) => `${wh}__${client}`.replace(/\//g, '／').slice(0, 700);
+/* 位置表拆份（v2026-12-02-2）：Firestore 一份文件最多 40,000 筆索引，陣列每個元素算 2 筆、最多 3 個陣列，加上 1MB 上限 → 每份最多 LOC_PART 個 SKU。
+   （繪馬梨 10,135 個 SKU 全放一份 → too many index entries，上傳失敗） */
+const LOC_PART = 2000;
+function locDocsOf(g, meta){
+  const ks = [...g.m.keys()].filter(k => g.m.get(k).length), nl = [...g.m.keys()].filter(k => !g.m.get(k).length);
+  const id = locDocId(g.wh, g.client), nm = k => g.n.get(k) || '', cut = (a, i) => a.slice(i * LOC_PART, (i + 1) * LOC_PART), docs = [];
+  for(let i = 0; i < Math.max(1, Math.ceil(ks.length / LOC_PART)); i++){ const p = cut(ks, i);
+    docs.push({id: i ? `${id}__p${i + 1}` : id, data: {wh: g.wh, client: g.client, skus: p, locs: p.map(k => g.m.get(k).join('、')), names: p.map(nm), count: ks.length, noLocCount: nl.length, ...meta}}); }
+  for(let i = 0; i < Math.ceil(nl.length / LOC_PART); i++){ const p = cut(nl, i);
+    docs.push({id: `${id}__n${i + 1}`, data: {whN: g.wh, client: g.client, noLoc: p, noLocNames: p.map(nm), ...meta}}); }
+  return docs;
+}
 function ensureLocs(wh){
   if(!wh || S.loc.wh === wh) return;
   if(S.loc.unsub) S.loc.unsub();
@@ -1229,11 +1251,11 @@ function renderLocs(app){
   setHeader("商品位置管理", true);
   const L = S.loc, fixes = (S.locFixAll || []).map(f => L.fix.has(f.sku) && L.fix.get(f.sku).id === f.id ? f : f.status === 'open' ? {...f, status: 'replaced'} : f);
   const open = fixes.filter(f => f.status === 'open'), recent = fixes.filter(f => f.status === 'fixed').slice(0, 30);
-  const groups = [...L.groups].sort((a, b) => coll.compare(a.client, b.client));
+  const groups = [...new Map(L.groups.map(g => [g.client, g])).values()].sort((a, b) => coll.compare(a.client, b.client));   // 大客戶拆成多份，只列一行
   app.innerHTML = `
     <div class="card"><b style="font-size:17px">📦 ${esc(me.wh)}商品位置表</b>
       <p class="muted" style="margin:4px 0 8px">上傳 SG 的庫存匯出檔（要有「客戶」「庫存SKU」「倉庫」「貨架」欄）。檔案裡有的客戶整份換新，沒出現的客戶不變；現場修正過、還沒在 SG 改好的位置不會被蓋掉。</p>
-      ${groups.length ? `<table class="lt"><tr><th>客戶</th><th>SKU 數</th><th>更新</th></tr>${groups.map(g => `<tr><td>${esc(g.client)}</td><td>${fmtN(g.count || 0)}</td><td>${fullTime(g.updatedAt)}<br><span class="muted">${esc(g.updatedByName || g.updatedBy || '')}</span></td></tr>`).join('')}</table>` : '<p class="muted">還沒有上傳位置表。</p>'}
+      ${groups.length ? `<table class="lt"><tr><th>客戶</th><th>有貨架的 SKU</th><th>更新</th></tr>${groups.map(g => `<tr><td>${esc(g.client)}</td><td>${fmtN(g.count || 0)}${g.noLocCount ? `<br><span class="muted">另 ${fmtN(g.noLocCount)} 個沒貨架</span>` : ''}</td><td>${fullTime(g.updatedAt)}<br><span class="muted">${esc(g.updatedByName || g.updatedBy || '')}</span></td></tr>`).join('')}</table>` : '<p class="muted">還沒有上傳位置表。</p>'}
       <label class="btn sec" style="margin-top:10px">上傳 SG 庫存匯出檔<input type="file" id="locFile" accept=".xlsx,.xls,.csv" hidden></label>
       <p class="muted" id="locMsg">${esc(S.locMsg || '')}</p></div>
     <div class="card"><div class="row"><b style="font-size:17px">現場位置修正（${S.locFixAll ? open.length : '…'} 筆待處理）</b><button class="btn ghost small" id="fxXls" style="flex:none;width:auto">下載 Excel</button></div>
@@ -1269,7 +1291,7 @@ async function uploadLocFile(file){
   const msg = t => { S.locMsg = t; const el = $('#locMsg'); if(el) el.textContent = t; };   // 存在 S：上傳中畫面會重畫，訊息要留著
   try{
     msg('讀取中…'); await loadXlsx();
-    const wb = XLSX.read(await file.arrayBuffer()), aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {header: 1, defval: '', raw: false});
+    const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), {type: 'array'}), aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {header: 1, defval: '', raw: false});
     const hi = aoa.slice(0, 10).findIndex(r => r.some(c => /sku/i.test(String(c))));
     if(hi < 0) throw new Error('找不到 SKU 欄（表頭要有「庫存SKU」或「SKU」）');
     const hd = aoa[hi].map(c => String(c).trim()), col = re => hd.findIndex(h => re.test(h));
@@ -1290,21 +1312,23 @@ async function uploadLocFile(file){
     const byWh = new Map(); gs.forEach(g => { const a = byWh.get(g.wh) || []; a.push(g); byWh.set(g.wh, a); });
     const sum = [...byWh].map(([w, a]) => `${w}：${a.length} 個客戶、${fmtN(a.reduce((n, g) => n + [...g.m.values()].filter(v => v.length).length, 0))} 個有位置的 SKU`).join('\n');
     if(!confirm(`將更新\n${sum}\n\n檔案裡有的客戶整份換新，沒出現的客戶不變。${skipped ? `\n（${fmtN(skipped)} 列貨架空白，當作沒有位置）` : ''}${denied.size ? `\n（略過你沒有權限的倉庫：${[...denied].join('、')}）` : ''}\n確定上傳？`)){ msg(''); return; }
-    msg('上傳中…'); const now = Date.now();
+    const now = Date.now(), bad = []; let done = 0;
+    // noLoc：SG 有這個 SKU、但還沒有貨架（新品）；names：品名（檔案有品名欄才有）。order-batcher 發布播種時用來檢查 SKU 是否正確
+    // 一家失敗不影響其他家，最後一起列出來
     for(const g of gs.values()){
-      const ks = [...g.m.keys()].filter(k => g.m.get(k).length);
-      // noLoc：SG 有這個 SKU、但還沒有貨架（新品）；names：品名（檔案有品名欄才有）。order-batcher 發布播種時用來檢查 SKU 是否正確
-      const nl = [...g.m.keys()].filter(k => !g.m.get(k).length);
-      await api.saveLocGroup({wh: g.wh, client: g.client, skus: ks, locs: ks.map(k => g.m.get(k).join('、')), names: ks.map(k => g.n.get(k) || ''), noLoc: nl, noLocNames: nl.map(k => g.n.get(k) || ''), count: ks.length, updatedAt: now, updatedBy: me.email, updatedByName: me.name});
+      msg(`上傳中…（${++done}／${gs.size}）${g.client}`);
+      try{ await api.saveLocGroup(g.wh, g.client, locDocsOf(g, {updatedAt: now, updatedBy: me.email, updatedByName: me.name})); }
+      catch(e){ bad.push(`${g.client}：${e.message}`); g.failed = true; }
     }
+    if(bad.length === gs.size) throw new Error(bad.join('；'));
     // 自動結案：上傳的新位置已經跟現場修正一樣，代表 SG 改好了
     let auto = 0;
     for(const [w, a] of byWh){
-      const nl = new Map(); a.forEach(g => g.m.forEach((v, k) => { if(v.length) nl.set(k, v.join('、')); }));
+      const nl = new Map(); a.filter(g => !g.failed).forEach(g => g.m.forEach((v, k) => { if(v.length) nl.set(k, v.join('、')); }));
       const fs = (await api.listFixes(w)).filter(f => f.status === 'open' && nl.get(f.sku) === f.newLoc);
       for(const f of fs){ await api.updateFix(f.id, {status: 'fixed', fixedBy: 'SG', fixedByName: 'SG 位置檔已更新', fixedAt: now}); auto++; }
     }
-    msg(`✅ 已上傳。${auto ? `${auto} 筆現場修正 SG 已改好，自動結案。` : ''}`); toast('位置表已更新');
+    msg(`${bad.length ? `⚠️ ${gs.size - bad.length} 家已上傳，${bad.length} 家失敗（位置沒有更新，其他家不受影響）：${bad.join('；')}。` : `✅ 已上傳 ${gs.size} 個客戶。`}${auto ? `${auto} 筆現場修正 SG 已改好，自動結案。` : ''}`); toast(bad.length ? `${bad.length} 家上傳失敗` : '位置表已更新');
     if(S.view === 'locs') openLocs(true);
   }catch(e){ msg('上傳失敗：' + e.message); }
 }
