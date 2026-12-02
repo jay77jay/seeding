@@ -2,6 +2,18 @@
 
 Hub 所有系統共用同一份規則。改規則前，先在 Firebase 模擬器跑 `tests/rules.test.mjs`；發布後若有異常，到 Firebase 後台 Firestore → 規則 → 左側版本紀錄還原。
 
+## 2026-12-02 心茶 B2B 工作程式可以讀寫禮盒工具
+
+- **症狀**：12/2 心茶第 1 段「禮盒增加數」失敗：`⚠ 讀取資料失敗：Missing or insufficient permissions`（10:32、10:53 兩次）。
+- **根本原因**：12/1 那節寫「`xintea-b2b-worker` 用 Admin SDK，不受規則影響」不完整。`b2c-start.js` 還會用 `firebase-key.json` 簽**自訂登入憑證**，以 `xintea-b2b-worker` 身分登入禮盒網頁 `xintea-giftbox.html`；網頁的讀寫要過規則，而這個帳號不在 `hub_settings/users` → `isMember()` 不成立 → 被擋。
+- **重現**：用同一個自訂憑證走 REST 讀 `xintea_giftbox/perm-probe-do-not-create`（不存在的文件，不碰正式資料）→ HTTP 403；模擬器 `tests/rules.test.mjs` 新增 10 項，改前 5 項失敗。
+- **改了什麼**：新增 `isXinteaWorker()`（uid＝`xintea-b2b-worker` 且是自訂登入），只開放 `xintea_giftbox/**`、`xintea_giftbox_snaps/**` 讀寫；其他集合照舊擋。備份 `firestore.rules.bak_2026-12-02-1`。
+- **測試**：模擬器 79 項全過。
+- **發布**：2026-12-02 Claude 用 `firebase deploy --only firestore:rules`（Jay 同意）。發布前比對線上版＝repo 12/1 版（ruleset b0e6c48f…，2026-12-01 12:05），沒有別人改過；還原點就是那一版。
+- **發布後確認**：同一個 worker 自訂憑證讀 `xintea_giftbox`、`xintea_giftbox_snaps` → HTTP 404（可讀）。
+- **還沒做**：工作台按「只重跑禮盒＋採購單」實跑。
+- **教訓**：之後要盤點「有沒有程式用非 Google 帳號登入網頁」——自訂登入、匿名登入的網頁都要過規則，Admin SDK 才不受影響。
+
 ## 2026-12-01 只有 Hub 名單內的員工能讀寫＋開通申請＋訪客唯讀
 
 - **發布者**：Jay（內容＝本 repo 的 `firestore.rules`；發布前在模擬器跑 `tests/rules.test.mjs` 69 項全部通過）

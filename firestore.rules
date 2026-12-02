@@ -104,6 +104,20 @@ service cloud.firestore {
         && request.resource.data.name is string && request.resource.data.name.size() <= 50;
     }
 
+    // ===== 心茶 B2B 工作程式（2026-12-02）=====
+    // b2c-start.js 用 firebase-key.json 簽自訂登入憑證、以這個帳號登入禮盒網頁（自動化 Chrome 不能 Google 登入）。
+    // 它不在 Hub 名單，所以只開放禮盒工具的兩個集合；uid 只有持有服務帳戶金鑰的公司電腦簽得出來。
+    function isXinteaWorker() {
+      return request.auth != null && request.auth.uid == 'xintea-b2b-worker'
+        && request.auth.token.firebase.sign_in_provider == 'custom';
+    }
+    match /xintea_giftbox/{document=**} {
+      allow read, write: if isXinteaWorker();
+    }
+    match /xintea_giftbox_snaps/{document=**} {
+      allow read, write: if isXinteaWorker();
+    }
+
     // ===== 訪客能看的系統（只能讀，不能寫）=====
     // 新增一個系統給訪客看：在這裡加上那個系統用到的集合，模擬器測過，Hub 管理頁的訪客選項才可以出現那個系統。
     // 播種（seeding）

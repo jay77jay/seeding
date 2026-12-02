@@ -109,6 +109,20 @@ await t('轉員工後 寫帳務', true, setDoc(doc(visitor2, 'billing/b3'), {x: 
 // ── 撤銷訪客：狀態改掉就立刻失效
 await updateDoc(doc(boss, 'hub_access_requests/v@x.com'), {status: 'rejected'});
 await t('撤銷後 訪客 讀播種任務', false, getDocs(collection(visitor, 'seeding_tasks')));
+// ── 心茶 B2B 工作程式（b2c-start.js 用 firebase-key.json 簽自訂登入憑證，登入禮盒網頁；帳號不在 Hub 名單）
+//    2026-12-02：名單規則發布後禮盒網頁讀不到資料（Missing or insufficient permissions），補專用規則
+const worker = env.authenticatedContext('xintea-b2b-worker', {email: 'xintea-b2b-worker@ezfun-warehouse-billing.firebaseapp.com', email_verified: true, firebase: {sign_in_provider: 'custom'}}).firestore();
+const fakeWorker = env.authenticatedContext('other-custom', {email: 'xintea-b2b-worker@ezfun-warehouse-billing.firebaseapp.com', email_verified: true, firebase: {sign_in_provider: 'custom'}}).firestore();
+await t('工作程式 讀禮盒設定', true, getDoc(doc(worker, 'xintea_giftbox/k1')));
+await t('工作程式 寫禮盒設定', true, setDoc(doc(worker, 'xintea_giftbox/k1'), {value: '1'}));
+await t('工作程式 列出禮盒快照', true, getDocs(collection(worker, 'xintea_giftbox_snaps')));
+await t('工作程式 寫禮盒快照明細', true, setDoc(doc(worker, 'xintea_giftbox_snaps/s1/chunks/0'), {n: 0, json: '[]'}));
+await t('工作程式 刪禮盒快照明細', true, deleteDoc(doc(worker, 'xintea_giftbox_snaps/s1/chunks/0')));
+await t('工作程式 讀帳務（不是禮盒）', false, getDoc(doc(worker, 'billing/b1')));
+await t('工作程式 讀 Hub 名單', false, getDoc(doc(worker, 'hub_settings/users')));
+await t('其他自訂登入帳號 讀禮盒', false, getDoc(doc(fakeWorker, 'xintea_giftbox/k1')));
+await t('名單外 Gmail 讀禮盒', false, getDoc(doc(stranger, 'xintea_giftbox/k1')));
+await t('員工 讀禮盒（照常）', true, getDoc(doc(staff, 'xintea_giftbox/k1')));
 // ── 匿名、沒登入、臨時人員：原本的規則不變
 await t('沒登入 讀空櫃', true, getDoc(doc(nobody, 'storage_units/u1')));
 await t('沒登入 送預約', true, addDoc(collection(nobody, 'storage_bookings'), {unitId: 'u1', name: 'n', phone: 'p', email: 'e', startDate: 'd'}));
