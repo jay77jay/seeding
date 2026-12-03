@@ -109,6 +109,14 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
 .who{position:relative;padding-right:60px}
 .findmini{position:absolute;top:8px;right:8px;width:44px;height:44px;border-radius:50%;border:2px solid var(--line);background:#fff;font-size:20px;line-height:1;cursor:pointer;padding:0}
 .banner.note{background:#fff8d6;border:2px solid var(--tape);color:var(--tape-ink);margin:8px 0 0}
+.item.bad{border:2px solid var(--warn);background:var(--warn-bg)}
+.grp-h{font-weight:800;color:var(--steel);margin:14px 2px 6px;font-size:15px}
+.blist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.blist li{display:flex;gap:10px;align-items:flex-start;background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px;cursor:pointer;font-size:17px}
+.blist li .sq{font-weight:900;font-size:19px;min-width:58px}
+.blist li .nm{flex:1;min-width:0;overflow-wrap:anywhere}
+.blist li.nt{background:#fff8d6;border:2px solid var(--tape)}
+.blist li.bad{background:var(--warn-bg);border:2px solid var(--warn)}
 .banner.cod{background:#fdecec;border:3px solid var(--warn);color:var(--warn);font-size:20px;margin:8px 0 0}
 .inote{display:inline-block;margin-top:2px;padding:1px 6px;border-radius:6px;background:#fff8d6;color:var(--tape-ink);font-size:14px;font-weight:700}
 .lines li.chk{background:#e3ebf3;border-color:var(--steel)}
@@ -153,6 +161,9 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
         checked{ "籃號_第幾項": {by,byName,at} }  檢查已核對
         owners{ 商品雜湊: {email,name,at,item} }  誰負責這個商品（不擋人，只提醒）
         flags{ 籃號: {type:'cancel'|'priority',...} }、issues{ 籃號: {type:'short'|'extra'|'wrong',note,...} }
+       批次（order-batcher v1.52 起，文件 b001…）：kind:'batch'、code（A1）、group（A）、no、seqFrom/seqTo、n、ship/ships、items[每單內容]、pick[本批揀貨量]、
+        list（JSON 字串：[{seq,id,name,p3,note?,gift?,ship?}]，大批次不會超過索引上限）、placed.start／checked.done＝{by,byName,at}（開始／完成，不鎖人）、
+        issues{ 單序 或 all: {type,note,n?(整批缺幾份),by,byName,at,solved?:{by,byName,at}} }（處理好記 solved 不刪，匯出看得到）
      seeding_tasks/{taskId}/log        取消／優先／問題等異動紀錄
      seeding_locations/{倉庫__客戶}      商品位置表（從 SG 庫存匯出檔上傳）：wh、client、skus[]、locs[]、names[]（同索引對應）、count、noLocCount、updatedAt/By；超過 LOC_PART 個 SKU 拆成 {倉庫__客戶__p2}…（Firestore 一份文件最多 40,000 筆索引）。
                                         還沒貨架的 SKU 另存 {倉庫__客戶__n1}…：whN（不是 wh，手機不會讀到）、client、noLoc[]、noLocNames[]。上傳時檔案裡有的客戶整份換新、多餘的分份刪除
@@ -172,7 +183,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      過了 doneDay 那天 → 清單打開時自動 status:'closed'（隱藏）
      已自動結束的任務 → 發布者或 Hub 管理員打開清單時，跳窗詢問是否先下載人員統計，再刪除（可選「先保留」，當天不再問）
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-03-1';
+const SEED_VERSION = '2026-12-03-2';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -316,8 +327,19 @@ function demoApi(){
     orders: Array.from({length:n}, (_, i) => { const k = 1 + Math.floor(R()*3), s = new Set(); while(s.size < k) s.add(names[Math.floor(R()*names.length)]);
       return {slot:i+1, seq:seq0+i, id:'2026112500' + String(seq0+i).padStart(4,'0'), name:'測試' + (seq0+i), p3:String(100 + Math.floor(R()*900)), note: i % 7 === 3 ? '不要放發票' : '', ...(i % 9 === 1 ? {cod: '$1,895'} : {}),
         items:[...s].map((nm, k2) => ({k:k2, name:nm, sku:'SKU-' + names.indexOf(nm), qty: R() < .8 ? 1 : 2, ...(i % 6 === 2 && k2 === 0 ? {note: '禮盒包裝'} : {})}))}; })});
-  const task = {id:'demo', name:'測試任務 1125', project:'測試專案', wh:'汐止倉', ships:['7-11','全家'], createdBy:'me@test', assignees:['me@test'], members:['me@test'], assigneeNames:{'me@test':'測試員'}, status:'open', createdAt:Date.now(), rounds:2, orders:73};
+  const task = {id:'demo', name:'測試任務 1125', project:'測試專案', wh:'汐止倉', ships:['7-11','全家'], createdBy:'me@test', assignees:['me@test'], members:['me@test'], assigneeNames:{'me@test':'測試員'}, status:'open', createdAt:Date.now(), rounds:2, orders:73, batches:3, batchOrders:30};
   const rounds = [mkRound(1, 50, 31, '7-11'), mkRound(2, 23, 81, '全家')];
+  // 批次（單序 1～30，在散單前面）：A1 已完成、A2 處理中、B1 未開始；?demo=1&bonly=1 只有批次
+  const mkBatch = (no, code, items, seq0, n) => ({id: 'b' + String(no).padStart(3, '0'), kind: 'batch', no, code, group: code[0], seqFrom: seq0, seqTo: seq0 + n - 1, n, ship: '7-11', ships: ['7-11'],
+    items, pick: items.map(it => ({...it, qty: it.qty * n})), placed: {}, checked: {}, issues: {},
+    list: JSON.stringify(Array.from({length: n}, (_, i) => ({seq: seq0 + i, id: '2026112499' + String(seq0 + i).padStart(4, '0'), name: '批次' + (seq0 + i), p3: String(200 + i * 7),
+      ...(i === 2 ? {note: '不要放發票'} : {}), ...(i === 4 ? {gift: '提袋×1'} : {})})))});
+  rounds.push(mkBatch(1, 'A1', [{name: 'T恤 黑 M', sku: 'SKU-1', qty: 1}, {name: '毛巾', sku: 'SKU-5', qty: 2}], 1, 12),
+    mkBatch(2, 'A2', [{name: 'T恤 黑 M', sku: 'SKU-1', qty: 2}, {name: '毛巾', sku: 'SKU-5', qty: 1}], 13, 8),
+    mkBatch(3, 'B1', [{name: '貼紙組', sku: 'SKU-6', qty: 1}], 21, 30 - 20));
+  rounds[2].placed.start = {by: 'x@test', byName: '臨時工', at: Date.now() - 3600e3}; rounds[2].checked.done = {by: 'x@test', byName: '臨時工', at: Date.now() - 1800e3};
+  rounds[3].placed.start = {by: 'me@test', byName: '測試員', at: Date.now() - 600e3};
+  if(new URLSearchParams(location.search).has('bonly')) rounds.splice(0, 2);
   // ?demo=1&mix=1：第 1 波混物流（order-batcher 沒勾「依物流分段」），每籃各自的物流
   if(new URLSearchParams(location.search).has('mix')){ rounds[0].ship = ''; rounds[0].ships = ['7-11', '宅配']; rounds[0].orders.forEach((o, i) => o.ship = i % 3 ? '宅配' : '7-11'); }
   // ?demo=1&big=1：再加一個 14 波的大型專案，測試大型專案頁
@@ -377,7 +399,7 @@ function demoApi(){
 }
 
 /* ================= 狀態與工具 ================= */
-const S = {loc: {wh: null, unsub: null, base: new Map(), fix: new Map(), groups: []}, locFixAll: null, listTab: (() => { try{ return localStorage.getItem('seedListTab') || 'daily'; }catch(e){ return 'daily'; } })(), q:'', view:'login', taskId:null, task:null, rounds:[], rid:null, mode:'pick', itemKey:null, slot:null, showClosed:false, unsub:null, unsubTasks:null, tasks:[], warned:{}};
+const S = {batches: [], bid: null, bq: '', ttab: {}, loc: {wh: null, unsub: null, base: new Map(), fix: new Map(), groups: []}, locFixAll: null, listTab: (() => { try{ return localStorage.getItem('seedListTab') || 'daily'; }catch(e){ return 'daily'; } })(), q:'', view:'login', taskId:null, task:null, rounds:[], rid:null, mode:'pick', itemKey:null, slot:null, showClosed:false, unsub:null, unsubTasks:null, tasks:[], warned:{}};
 const round = () => S.rounds.find(r => r.id === S.rid);
 const faceOf = slot => slot <= PER_FACE ? 'A' : 'B';
 const pkey = (slot, k) => `${slot}_${k}`;
@@ -560,12 +582,13 @@ function setHeader(title, back){
 $('#backBtn').onclick = () => {
   if(S.view === 'item' || S.view === 'slot' || S.view === 'check'){ S.view = 'round'; S.itemKey = null; S.slot = null; }
   else if(S.view === 'round'){ S.view = 'task'; S.rid = null; }
+  else if(S.view === 'batch'){ S.view = 'task'; S.bid = null; S.bq = ''; }
   else if(S.view === 'task' || S.view === 'locs'){ openTasks(); return; }
   render(); window.scrollTo(0, 0);
 };
 $('#flagBtn').onclick = () => openFlagSheet();
 // 訪客：會寫入的按鈕在點擊前就擋掉（看資料、切換畫面照常）
-const VIEWER_BLOCK = {round: '[data-pi], [data-lf]', item: '.cell[data-slot], #own, [data-lf]', slot: '.lines li, #issue, #solve', check: '.lines li, #issue, #solve'};
+const VIEWER_BLOCK = {round: '[data-pi], [data-lf]', item: '.cell[data-slot], #own, [data-lf]', slot: '.lines li, #issue, #solve', check: '.lines li, #issue, #solve', batch: '#bStart, #bDone, #bUndo, #bAll, [data-bs], [data-solve]'};
 document.addEventListener('click', e => {
   if(!me || !me.viewer || !VIEWER_BLOCK[S.view] || !e.target.closest) return;
   if(e.target.closest(VIEWER_BLOCK[S.view])){ e.preventDefault(); e.stopPropagation(); toast(VIEWER_MSG); }
@@ -578,6 +601,7 @@ function render(){
   if(S.view === 'locs') return renderLocs(app);
   if(!S.task){ app.innerHTML = '<div class="card muted">讀取中…</div>'; return; }
   if(S.view === 'task') return renderTask(app);
+  if(S.view === 'batch'){ const b = batch(); if(!b){ S.view = 'task'; return renderTask(app); } return renderBatch(app, b); }
   const r = round(); if(!r){ S.view = 'task'; return renderTask(app); }
   if(S.view === 'round') return renderRound(app, r);
   if(S.view === 'item') return renderItem(app, r);
@@ -594,7 +618,7 @@ function renderLogin(msg = ''){
 
 function openTasks(){
   if(S.unsub){ S.unsub(); S.unsub = null; }
-  S.view = 'tasks'; S.taskId = null; S.task = null; S.rounds = []; S.rid = null;
+  S.view = 'tasks'; S.taskId = null; S.task = null; S.rounds = []; S.batches = []; S.rid = null; S.bid = null;
   if(S.pendingWh && me.warehouses.includes(S.pendingWh) && S.pendingWh !== me.wh) setWh(S.pendingWh, false);
   S.pendingWh = null;
   const u = new URL(location.href); u.searchParams.delete('task'); history.replaceState(null, '', u);
@@ -660,7 +684,7 @@ function renderTasks(app){
       return `
       <div class="item ${t.status === 'closed' || t.doneDay ? 'done' : ''}" data-id="${esc(t.id)}">
         <div class="main"><div class="t">${esc(t.name)}</div>
-        <div class="s">${t.wh ? esc(t.wh) + '・' : ''}${ships.length ? esc(ships.join('、')) + '・' : ''}${t.rounds || 0} 波・${t.orders || 0} 單</div>
+        <div class="s">${t.wh ? esc(t.wh) + '・' : ''}${ships.length ? esc(ships.join('、')) + '・' : ''}${t.rounds || !t.batches ? `${t.rounds || 0} 波・${t.orders || 0} 單` : ''}${t.batches ? `${t.rounds ? '・' : ''}批次 ${t.batches} 批 ${t.batchOrders || 0} 單` : ''}</div>
         <div class="s">${fmtTime(t.createdAt || 0)} 由 ${esc(t.createdByName || t.createdBy)} 發布</div>
         ${asg ? '<div class="s"><span class="pill pri">指派給你</span></div>' : ''}</div>
         <span class="pill ${t.status === 'closed' ? '' : t.doneDay ? 'ok' : 'pri'}">${t.status === 'closed' ? (t.doneDay ? '已完成・已結束' : '已結束') : t.doneDay ? '✓ 已完成' : '進行中'}</span></div>`; }).join('')
@@ -721,7 +745,7 @@ function renderNoAccess(t){
 }
 
 function openTask(id){
-  S.taskId = id; S.task = null; S.rounds = []; S.view = 'task';
+  S.taskId = id; S.task = null; S.rounds = []; S.batches = []; S.view = 'task';
   const u = new URL(location.href); u.searchParams.set('task', id); history.replaceState(null, '', u);
   if(S.unsub) S.unsub();
   let joined = false;
@@ -729,44 +753,181 @@ function openTask(id){
   S.unsub = api.watchTask(id, (t, rs) => {
     if(!t){ S.unsub && S.unsub(); S.unsub = null; toast('找不到這個任務（可能已被刪除或網址有誤）', 5000); openTasks(); return; }
     if(taskAccess(t) !== 'ok'){ S.task = null; renderNoAccess(t); return; }
-    S.task = t; S.rounds = rs; ensureLocs(t.wh);
+    S.task = t; S.rounds = rs.filter(r => !isBatch(r)); S.batches = rs.filter(isBatch); ensureLocs(t.wh);
     // 點進來（從清單或網址）就自動加入成員，之後任務會出現在他的清單
     if(!me.guest && !me.viewer && !joined && !(t.members || []).includes(me.email)){ joined = true; api.join(id).catch(() => {}); }
-    if(!me.guest && !me.viewer) syncDone(t, rs);
+    if(!me.guest && !me.viewer) syncDone(t, S.rounds, S.batches);
     render();
   });
 }
 /* 全部波次都檢查完（不含取消、沒有問題籃）就記下完成日；之後又有未完成（例如取消核對、回報問題）就清掉 */
-function taskDone(rs){
+function taskDone(rs, bs = []){
   let n = 0, ok = 0; rs.forEach(r => { const c = checkStat(r); n += c.total; ok += c.done; });
+  bs.forEach(b => { n += b.n || 0; if((b.checked || {}).done && !bOpenIssues(b).length) ok += b.n || 0; });   // 批次：完成且沒有未處理的問題
   return {n, ok, done: n > 0 && ok === n};
 }
-function syncDone(t, rs){
-  if(!rs.length || t.status === 'closed') return;
-  const d = taskDone(rs);
+function syncDone(t, rs, bs = []){
+  if((!rs.length && !bs.length) || t.status === 'closed') return;
+  const d = taskDone(rs, bs);
   if(d.done && !t.doneDay) api.updateTask(t.id, {doneDay: todayTW(), doneAt: Date.now()}).catch(() => {});
   else if(!d.done && t.doneDay) api.updateTask(t.id, {doneDay: null, doneAt: null}).catch(() => {});
 }
 function renderTask(app){
   const t = S.task; setHeader(t.name, true);
+  // 有批次又有散單：上方分頁切換（每個任務記住上次看的）；只有批次就直接看批次
+  const hasB = S.batches.length > 0, tab = !hasB ? 'loose' : !S.rounds.length ? 'batch' : (S.ttab[t.id] || 'loose');
   let tot = 0, put = 0, flags = 0, ck = 0, ckt = 0, iss = 0, pkn = 0, pkt = 0, nDone = 0;
   S.rounds.forEach(r => { const s = roundStat(r), c = checkStat(r), pk = pickStat(r); tot += s.total; put += s.put; flags += Object.keys(r.flags || {}).length; ck += c.done; ckt += c.total; iss += c.issues;
     pkn += pk.n; pkt += pk.total; if(waveState(r).key === 'done') nDone++; });
-  const ships = taskShips(t, S.rounds), allDone = taskDone(S.rounds).done, big = isBig(t);
+  const ships = taskShips(t, [...S.rounds, ...S.batches]), allDone = taskDone(S.rounds, S.batches).done, big = isBig(t);
+  const bw = S.batches.map(bState), bDone = bw.filter(w => w.dn).length, bBad = bw.filter(w => w.key === 'bad').length, bDoing = bw.filter(w => w.key === 'doing').length;
+  const bN = S.batches.reduce((a, b) => a + (b.n || 0), 0), bNd = S.batches.reduce((a, b, i) => a + (bw[i].dn ? b.n || 0 : 0), 0);
   const focusQ = document.activeElement && document.activeElement.id === 'tq';   // 資料更新會重畫，打字中的搜尋框要保留游標
   app.innerHTML = `
     ${allDone && t.status !== 'closed' ? '<div class="banner ok">這個任務全部檢查完成 🎉 明天會自動結束並從清單隱藏；刪除前會詢問發布者是否下載人員統計。</div>' : ''}
+    ${hasB && S.rounds.length ? `<div class="seg"><button data-tt="loose" class="${tab === 'loose' ? 'on' : ''}">散單（${S.rounds.length} 波）</button><button data-tt="batch" class="${tab === 'batch' ? 'on' : ''}">批次（${S.batches.length} 批）${bBad ? ' ⚠️' : ''}</button></div>` : ''}
     <div class="card"><div class="row" style="align-items:flex-start"><div><div class="muted">${[t.project, t.wh, ships.join('、')].filter(Boolean).map(esc).join('・')}</div>
-        <div style="font-size:17px">完成 <b>${nDone}</b> / ${S.rounds.length} 波${flags ? `・<span class="pill warn">${flags} 筆異動</span>` : ''}${iss ? `・<span class="pill warn">${iss} 籃有問題</span>` : ''}</div></div>
+        <div style="font-size:17px">${tab === 'batch'
+          ? `批次完成 <b>${bDone}</b> / ${S.batches.length} 批${bDoing ? `・🔄 ${bDoing} 批處理中` : ''}${bBad ? `・<span class="pill warn">${bBad} 批有問題</span>` : ''}`
+          : `完成 <b>${nDone}</b> / ${S.rounds.length} 波${flags ? `・<span class="pill warn">${flags} 筆異動</span>` : ''}${iss ? `・<span class="pill warn">${iss} 籃有問題</span>` : ''}`}</div></div>
         ${me.guest ? '' : '<button class="more" id="taskMore" aria-label="更多功能">⋯</button>'}</div>
       ${me.guest ? `<div class="muted" style="margin-top:4px">👷 臨時人員：${esc(me.name)}</div>` : ''}
       ${me.viewer ? `<div class="muted" id="viewerTag" style="margin-top:4px">👀 訪客（唯讀）：只能看進度，不能撿貨、播種、檢查</div>` : ''}
-      <div class="stages">${[['撿貨', pkn, pkt], ['播種', put, tot], ['檢查', ck, ckt]].map(([l, a, b]) =>
-        `<span>${l}</span><div class="bar"><i style="width:${b ? a / b * 100 : 0}%${l === '檢查' ? ';background:var(--steel)' : ''}"></i></div><span class="n">${b ? Math.round(a / b * 100) : 0}%</span>`).join('')}</div></div>
-    ${big ? bigOverview(t) : `<div class="list">${S.rounds.map(waveCard).join('')}</div>`}`;
-  if(big) bindBig(app, focusQ);
+      ${tab === 'batch'
+        ? `<div class="stages"><span>完成</span><div class="bar"><i style="width:${bN ? bNd / bN * 100 : 0}%;background:var(--steel)"></i></div><span class="n">${bN ? Math.round(bNd / bN * 100) : 0}%</span></div>
+           <div class="muted">${fmtN(bNd)} / ${fmtN(bN)} 單・批次照單序直接包，不進播種籃；點進去看單序清單，按「開始」「完成」。</div>`
+        : `<div class="stages">${[['撿貨', pkn, pkt], ['播種', put, tot], ['檢查', ck, ckt]].map(([l, a, b]) =>
+        `<span>${l}</span><div class="bar"><i style="width:${b ? a / b * 100 : 0}%${l === '檢查' ? ';background:var(--steel)' : ''}"></i></div><span class="n">${b ? Math.round(a / b * 100) : 0}%</span>`).join('')}</div>`}</div>
+    ${tab === 'batch' ? batchOverview() : big ? bigOverview(t) : `<div class="list">${S.rounds.map(waveCard).join('')}</div>`}`;
+  if(tab !== 'batch' && big) bindBig(app, focusQ);
   app.querySelectorAll('[data-r]').forEach(el => el.onclick = () => openRound(el.dataset.r));
+  app.querySelectorAll('[data-b]').forEach(el => el.onclick = () => openBatch(el.dataset.b));
+  app.querySelectorAll('[data-tt]').forEach(el => el.onclick = () => { S.ttab[t.id] = el.dataset.tt; render(); window.scrollTo(0, 0); });
   if(!me.guest) $('#taskMore').onclick = () => taskMenu(t);
+}
+/* ================= 批次（v2026-12-03-2）=================
+   order-batcher v1.52 起，批次區的每一批（A1、A2…）也發布到任務裡（rounds 子集合 kind:'batch'）。
+   批次照單序直接包、不進播種籃：只記開始（placed.start）與完成（checked.done）是誰、什麼時候，中間不鎖人；
+   問題：issues.<單序> 單一訂單、issues.all 整批（缺 N 份）；處理好記 solved，不刪除（匯出要看得到）。批次卡有未處理的問題就變紅。 */
+const isBatch = r => !!r && r.kind === 'batch';
+const batch = () => S.batches.find(b => b.id === S.bid);
+const BISSUE = {short: '缺件', extra: '多件', wrong: '拿錯', cancel: '取消', other: '其他'};
+const bList = b => { if(!b._l){ try{ b._l = JSON.parse(b.list || '[]'); }catch(e){ b._l = []; } } return b._l; };
+const bIssues = b => Object.entries(b.issues || {}).map(([k, v]) => ({k, ...v})).sort((x, y) => (x.k === 'all' ? -1 : y.k === 'all' ? 1 : Number(x.k) - Number(y.k)));
+const bOpenIssues = b => bIssues(b).filter(x => !x.solved);
+const bIssueText = x => x.k === 'all' ? `整批${x.type === 'short' && x.n ? `缺 ${x.n} 份` : (BISSUE[x.type] || '問題')}` : `單序 ${x.k}・${BISSUE[x.type] || x.type}`;
+const bRange = b => b.seqFrom === b.seqTo ? `${b.seqFrom}` : `${b.seqFrom}–${b.seqTo}`;
+const itemsTxt = its => (its || []).map(it => `${esc(it.name)}×${esc(it.qty)}`).join('、');
+const hhmm = ms => { const d = new Date(ms), p = n => String(n).padStart(2, '0'); return d.toDateString() === new Date().toDateString() ? `${p(d.getHours())}:${p(d.getMinutes())}` : fmtTime(ms); };
+const whoOf = v => v.byName || v.by;
+function bState(b){
+  const st = (b.placed || {}).start, dn = (b.checked || {}).done, iss = bOpenIssues(b).length;
+  if(iss) return {key: 'bad', label: `${iss} 個問題`, cls: 'warn', st, dn, iss};
+  if(dn) return {key: 'done', label: `✓ 完成 ${hhmm(dn.at)}`, cls: 'ok', st, dn, iss};
+  if(st) return {key: 'doing', label: `${whoOf(st)} 處理中`, cls: 'pri', st, dn, iss};
+  return {key: 'todo', label: '未開始', cls: '', st, dn, iss};
+}
+function batchCard(b){
+  const w = bState(b), ships = b.ship || ((b.ships || []).length > 1 ? '混物流' : '');
+  return `<div class="item ${w.key === 'done' ? 'done' : w.key === 'bad' ? 'bad' : ''}" data-b="${esc(b.id)}"><div class="main">
+      <div class="t">${esc(b.code)}・每單 ${itemsTxt(b.items)}</div>
+      <div class="s"><b>${b.n} 單</b>・單序 ${bRange(b)}${ships ? '・' + esc(ships) : ''}</div>
+      <div class="s">揀貨：${itemsTxt(b.pick)}</div>
+      ${w.st || w.dn ? `<div class="s">${w.st ? `▶ ${esc(whoOf(w.st))} ${hhmm(w.st.at)} 開始` : ''}${w.dn ? `${w.st ? '　' : ''}✓ ${esc(whoOf(w.dn))} ${hhmm(w.dn.at)} 完成` : ''}</div>` : ''}</div>
+      <span class="pill ${w.cls}" style="flex:none">${esc(w.label)}</span></div>`;
+}
+function batchOverview(){
+  const groups = new Map();
+  S.batches.forEach(b => { const g = b.group || String(b.code).replace(/\d+$/, ''); if(!groups.has(g)) groups.set(g, []); groups.get(g).push(b); });
+  return [...groups].map(([g, xs]) => `<div class="grp-h">${esc(g)} 組・${xs.length} 批・${fmtN(xs.reduce((a, b) => a + (b.n || 0), 0))} 單</div>
+    <div class="list">${xs.map(batchCard).join('')}</div>`).join('');
+}
+function openBatch(id){
+  if(!S.batches.some(b => b.id === id)) return;
+  S.bid = id; S.bq = ''; S.view = 'batch'; render(); window.scrollTo(0, 0);
+}
+function bRows(L, iss){
+  return L.map(o => { const x = iss.get(String(o.seq)), bad = x && !x.solved;
+    return `<li class="${bad ? 'bad' : o.note || o.gift ? 'nt' : ''}" data-bs="${Number(o.seq)}"><span class="sq">${esc(o.seq)}</span><span class="nm">${esc(o.name)} <span class="muted">末三碼 ${esc(o.p3)}</span>
+      ${o.ship ? `<br><small>${esc(o.ship)}</small>` : ''}${o.gift ? `<br><small>＋${esc(o.gift)}</small>` : ''}${o.note ? `<br><b style="color:var(--tape-ink)">※ ${esc(o.note)}</b>` : ''}
+      ${x ? `<br><span class="pill ${x.solved ? '' : 'warn'}">${esc(BISSUE[x.type] || x.type)}${x.solved ? '・已處理' : ''}</span> ${esc(x.note || '')}` : ''}</span></li>`; }).join('')
+    || '<li class="muted" style="cursor:default">找不到符合的單序</li>';
+}
+function renderBatch(app, b){
+  setHeader(`批次 ${b.code}`, true);
+  const w = bState(b), L = bList(b), iss = new Map(bIssues(b).map(x => [x.k, x])), nNote = L.filter(o => o.note || o.gift).length;
+  const filt = () => { const q = String(S.bq || '').trim().toLowerCase(); return !q ? L : L.filter(o => String(o.seq) === q || o.p3 === q || String(o.name).toLowerCase().includes(q) || String(o.id).toLowerCase().includes(q)); };
+  const ships = b.ship || (b.ships || []).join('、'), li = (it, loc) => `<li style="cursor:default"><span class="q">${esc(it.qty)}</span><span class="n">${esc(it.name)}${it.sku ? ` <small class="muted">${esc(it.sku)}</small>` : ''}${loc && it.sku && !locHidden() ? '<br>' + locTag(it.sku) : ''}</span></li>`;
+  const focusQ = document.activeElement && document.activeElement.id === 'bq';
+  app.innerHTML = `
+    <div class="card">
+      <div class="muted">${esc(b.group || '')} 組・<b>${b.n} 單</b>・單序 ${bRange(b)}${ships ? '・' + esc(ships) : ''}</div>
+      <div class="muted" style="margin-top:6px">每單內容</div>
+      <ul class="lines">${(b.items || []).map(it => li(it, false)).join('')}</ul>
+      <div class="muted" style="margin-top:10px">本批揀貨量（${b.n} 單）</div>
+      <ul class="lines">${(b.pick || []).map(it => li(it, true)).join('')}</ul></div>
+    <div class="card">
+      ${w.dn ? `<div class="banner ok" style="margin-bottom:6px">✓ ${esc(whoOf(w.dn))} ${fmtTime(w.dn.at)} 完成</div>` : ''}
+      <div class="muted">${w.st ? `▶ ${esc(whoOf(w.st))} ${fmtTime(w.st.at)} 開始處理` : '還沒有人開始'}</div>
+      ${!w.st ? '<button class="btn" id="bStart" style="margin-top:8px">開始處理這一批</button>'
+        : !w.dn ? '<button class="btn sec" id="bDone" style="margin-top:8px;background:var(--ok)">這一批完成了</button>'
+        : '<button class="btn ghost small" id="bUndo" style="margin-top:8px">取消完成（按錯時用）</button>'}
+      <button class="btn ghost" id="bAll" style="margin-top:8px">回報整批問題（例如缺 N 份）</button></div>
+    ${iss.size ? `<div class="card"><b>問題回報</b><div class="list" style="margin-top:6px">${[...iss.values()].map(x => `<div class="item ${x.solved ? 'done' : 'bad'}" style="cursor:default"><div class="main">
+        <div class="t" style="font-size:15px">${esc(bIssueText(x))}${x.note ? '：' + esc(x.note) : ''}</div>
+        <div class="s">${esc(whoOf(x))} ${fmtTime(x.at)}${x.solved ? `・已處理 ${esc(whoOf(x.solved))} ${fmtTime(x.solved.at)}` : ''}</div></div>
+        ${x.solved ? '' : `<button class="btn ghost small" data-solve="${esc(x.k)}" style="flex:none">已處理</button>`}</div>`).join('')}</div></div>` : ''}
+    <div class="row" style="margin:12px 2px 6px"><b>單序清單（${b.n} 單）</b>${nNote ? `<span class="pill warn" style="flex:none">${nNote} 單有備註／贈品</span>` : ''}</div>
+    ${L.length > 15 ? `<input class="search" id="bq" type="search" placeholder="搜尋單序、收件人、末三碼" value="${esc(S.bq || '')}" autocomplete="off" style="margin-bottom:8px">` : ''}
+    <ul class="blist" id="blist">${bRows(filt(), iss)}</ul>
+    <p class="muted">黃色＝有備註或贈品，包的時候注意；點單序可以回報這一單的問題（缺件、多件、拿錯、取消）。</p>`;
+  const up = (patch, log, msg) => api.updateRound(S.taskId, b.id, patch)
+    .then(() => { if(msg) toast(msg); buzz(40); api.addLog(S.taskId, {batch: b.code, ...log}).catch(() => {}); })
+    .catch(e => toast('儲存失敗：' + e.message, 4000));
+  const bs = $('#bStart'); if(bs) bs.onclick = () => up({'placed.start': stamp()}, {action: 'batchStart'}, `已記錄：你開始處理 ${b.code}`);
+  const bd = $('#bDone'); if(bd) bd.onclick = () => {
+    if(w.iss && !confirm(`還有 ${w.iss} 個問題沒處理，確定這一批完成？`)) return;
+    up({'checked.done': stamp()}, {action: 'batchDone'}, `${b.code} 已完成`);
+  };
+  const bu = $('#bUndo'); if(bu) bu.onclick = () => { if(confirm(`確定取消 ${b.code} 的完成紀錄？`)) up({'checked.done': null}, {action: 'batchUndo'}, '已取消完成'); };
+  $('#bAll').onclick = () => openBatchIssue(b, null);
+  $('#blist').onclick = e => { const el = e.target.closest('[data-bs]'); if(!el) return; const o = L.find(x => Number(x.seq) === Number(el.dataset.bs)); if(o) openBatchIssue(b, o); };
+  app.querySelectorAll('[data-solve]').forEach(el => el.onclick = () => {
+    if(confirm('確定問題已處理好？')) up({[`issues.${el.dataset.solve}.solved`]: stamp()}, {action: 'batchIssueSolved', key: el.dataset.solve}, '已標記處理好');
+  });
+  const q = $('#bq');
+  if(q){ q.oninput = () => { S.bq = q.value; $('#blist').innerHTML = bRows(filt(), iss); }; if(focusQ){ q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }
+}
+function openBatchIssue(b, o){
+  const m = $('#modal'), sh = $('#sheet'); m.hidden = false;
+  const key = o ? String(o.seq) : 'all', old0 = (b.issues || {})[key], old = old0 && !old0.solved ? old0 : null;
+  const types = o ? BISSUE : {short: '缺貨（缺幾份）', other: '其他'};
+  let type = old && types[old.type] ? old.type : 'short';
+  sh.innerHTML = `<div class="row" style="margin-bottom:6px"><b style="font-size:18px">${o ? `單序 ${esc(o.seq)}・${esc(o.name)}` : `${esc(b.code)} 整批問題`}</b><button class="btn ghost small" id="mClose" style="flex:none">關閉</button></div>
+    <div class="muted" style="margin-bottom:8px">${o ? `${esc(o.id)}・末三碼 ${esc(o.p3)}` : `每單 ${itemsTxt(b.items)}，共 ${b.n} 單`}</div>
+    <div class="seg" id="itype">${Object.entries(types).map(([k, v]) => `<button data-t="${k}" class="${k === type ? 'on' : ''}">${v}</button>`).join('')}</div>
+    ${o ? '' : `<input class="search" id="ishort" type="number" inputmode="numeric" min="1" max="${b.n}" placeholder="缺幾份（包不出來的單數）" value="${old && old.n ? old.n : ''}" style="margin-bottom:8px">`}
+    <input class="search" id="inote" placeholder="${o ? '說明（例如：少一條毛巾）' : '說明（例如：毛巾只到 45 條）'}" autocomplete="off" value="${esc(old ? old.note || '' : '')}">
+    <button class="btn danger" id="isave" style="margin-top:10px">${old ? '更新問題' : '標記有問題'}</button>
+    ${old ? '<button class="btn ghost" id="iclr" style="margin-top:8px">問題已處理好</button>' : ''}`;
+  const sync = () => { sh.querySelectorAll('#itype button').forEach(x => x.classList.toggle('on', x.dataset.t === type)); const n = $('#ishort'); if(n) n.hidden = type !== 'short'; };
+  sh.querySelectorAll('#itype button').forEach(bt => bt.onclick = () => { type = bt.dataset.t; sync(); });
+  sync();
+  $('#isave').onclick = async () => {
+    const note = $('#inote').value.trim(), n = o ? 0 : parseInt(($('#ishort') || {}).value, 10) || 0;
+    if(!o && type === 'short' && !(n > 0)) return toast('請填缺幾份');
+    if(!o && type === 'other' && !note) return toast('請寫說明');
+    try{
+      await api.updateRound(S.taskId, b.id, {[`issues.${key}`]: {type, note, ...(!o && type === 'short' ? {n} : {}), ...(o ? {seq: Number(o.seq), orderId: o.id, name: o.name} : {}), ...stamp()}});
+      api.addLog(S.taskId, {action: 'batchIssue', batch: b.code, key, type, note, n}).catch(() => {});
+      m.hidden = true; toast('已標記，批次卡會變紅提醒'); buzz(60);
+    }catch(e){ toast('儲存失敗：' + e.message, 4000); }
+  };
+  const c = $('#iclr'); if(c) c.onclick = async () => {
+    try{ await api.updateRound(S.taskId, b.id, {[`issues.${key}.solved`]: stamp()}); api.addLog(S.taskId, {action: 'batchIssueSolved', batch: b.code, key}).catch(() => {}); m.hidden = true; toast('已標記處理好'); }
+    catch(e){ toast('儲存失敗：' + e.message, 4000); }
+  };
+  $('#mClose').onclick = () => { m.hidden = true; };
 }
 /* 任務的「⋯」選單：分享、下載統計、結束、刪除（不常用，收起來免得誤按） */
 function taskMenu(t){
@@ -784,7 +945,7 @@ function taskMenu(t){
   const close = () => { m.hidden = true; };
   $('#mClose').onclick = close;
   const gq = $('#guestQr'); if(gq) gq.onclick = () => guestSheet(t);
-  $('#staffXls').onclick = async e => { const b = e.target; b.disabled = true; try{ await downloadStaffStats(t, S.rounds); }catch(err){ toast('下載失敗：' + err.message, 5000); } b.disabled = false; };
+  $('#staffXls').onclick = async e => { const b = e.target; b.disabled = true; try{ await downloadStaffStats(t, [...S.rounds, ...S.batches]); }catch(err){ toast('下載失敗：' + err.message, 5000); } b.disabled = false; };
   $('#share').onclick = async () => {
     const url = location.origin + location.pathname + '?task=' + encodeURIComponent(t.id);
     try{ if(navigator.share){ await navigator.share({title: t.name, url}); return; } await navigator.clipboard.writeText(url); toast('已複製任務網址'); }
@@ -1346,10 +1507,11 @@ function loadXlsx(){
 }
 const fullTime = ms => { if(!ms) return ''; const d = new Date(ms), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}/${p(d.getMonth()+1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 const todayTW = () => new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Taipei'}).format(new Date()).replace(/-/g, '');
-async function downloadStaffStats(t, rounds){
+async function downloadStaffStats(t, all){
   await loadXlsx();
+  const bs = all.filter(isBatch), rounds = all.filter(r => !isBatch(r));   // 批次另外一個分頁（v2026-12-03-2）
   const P = new Map();   // email → 統計
-  const person = v => { const k = v.by || '?'; if(!P.has(k)) P.set(k, {name: v.byName || k, email: k, pick: 0, placeN: 0, placeQ: 0, check: 0, issue: 0, first: Infinity, last: 0}); const x = P.get(k); x.first = Math.min(x.first, v.at || Infinity); x.last = Math.max(x.last, v.at || 0); return x; };
+  const person = v => { const k = v.by || '?'; if(!P.has(k)) P.set(k, {name: v.byName || k, email: k, pick: 0, placeN: 0, placeQ: 0, check: 0, issue: 0, bN: 0, bO: 0, first: Infinity, last: 0}); const x = P.get(k); x.first = Math.min(x.first, v.at || Infinity); x.last = Math.max(x.last, v.at || 0); return x; };
   const baskets = [['波', '物流', '籃號', '位置', '單序', '訂單編號', '收件人', '狀態', '播種人', '核對人', '核對完成時間', '問題', '問題回報人', '多件數量確認']];
   const picks = [['波', '物流', '商品', 'SKU', '撿貨人', '時間']];
   rounds.forEach(r => {
@@ -1373,11 +1535,23 @@ async function downloadStaffStats(t, rounds){
   // 撿貨明細補 SKU（picked 只記商品名稱）
   const skuOfName = new Map(); rounds.forEach(r => (r.orders || []).forEach(o => o.items.forEach(it => skuOfName.set(it.name, it.sku || ''))));
   picks.slice(1).forEach(row => row[3] = skuOfName.get(row[2]) || '');
-  const people = [['人員', '帳號', '撿貨（品項）', '播種（項）', '播種（件）', '檢查（籃）', '回報問題（籃）', '第一筆動作', '最後一筆動作']];
-  [...P.values()].sort((a, b) => (b.check + b.placeN) - (a.check + a.placeN)).forEach(x =>
-    people.push([x.name, x.email, x.pick, x.placeN, x.placeQ, x.check, x.issue, fullTime(x.first === Infinity ? 0 : x.first), fullTime(x.last)]));
+  const bsheet = [['批次', '大組', '每單內容', '單數', '單序', '物流', '開始人', '開始時間', '完成人', '完成時間', '耗時（分）', '狀態', '問題']];
+  bs.forEach(b => {
+    const st = (b.placed || {}).start, dn = (b.checked || {}).done, w = bState(b), is = bIssues(b);
+    if(st) person(st);
+    if(dn){ const x = person(dn); x.bN++; x.bO += b.n || 0; }
+    is.forEach(x => person(x).issue++);
+    bsheet.push([b.code, b.group || '', (b.items || []).map(it => `${it.name}×${it.qty}`).join('、'), b.n || 0, bRange(b), b.ship || (b.ships || []).join('、'),
+      st ? whoOf(st) : '', st ? fullTime(st.at) : '', dn ? whoOf(dn) : '', dn ? fullTime(dn.at) : '', st && dn ? Math.max(0, Math.round((dn.at - st.at) / 60000)) : '',
+      w.key === 'bad' ? '有問題' : dn ? '完成' : st ? '處理中' : '未開始',
+      is.map(x => `${bIssueText(x)}${x.note ? '：' + x.note : ''}（${whoOf(x)}${x.solved ? '，已處理' : ''}）`).join('；')]);
+  });
+  const people = [['人員', '帳號', '撿貨（品項）', '播種（項）', '播種（件）', '檢查（籃）', '回報問題（籃／單）', ...(bs.length ? ['批次完成（批）', '批次完成（單）'] : []), '第一筆動作', '最後一筆動作']];
+  [...P.values()].sort((a, b) => (b.check + b.placeN + b.bO) - (a.check + a.placeN + a.bO)).forEach(x =>
+    people.push([x.name, x.email, x.pick, x.placeN, x.placeQ, x.check, x.issue, ...(bs.length ? [x.bN, x.bO] : []), fullTime(x.first === Infinity ? 0 : x.first), fullTime(x.last)]));
   const wb = XLSX.utils.book_new(), add = (aoa, name, w) => { const ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = w.map(n => ({wch: n})); XLSX.utils.book_append_sheet(wb, ws, name); };
-  add(people, '人員統計', [12, 26, 12, 10, 10, 10, 14, 17, 17]);
+  add(people, '人員統計', [12, 26, 12, 10, 10, 10, 16, ...(bs.length ? [14, 14] : []), 17, 17]);
+  if(bs.length) add(bsheet, '批次', [6, 6, 30, 6, 12, 8, 10, 17, 10, 17, 10, 8, 50]);
   add(baskets, '籃子明細', [5, 8, 6, 18, 6, 18, 10, 8, 14, 14, 17, 24, 10, 50]);
   add(picks, '撿貨明細', [5, 8, 30, 18, 12, 17]);
   XLSX.writeFile(wb, `${String(t.name || '播種任務').replace(/[\\/:*?"<>|]/g, '-')}_人員統計_${todayTW()}.xlsx`);
