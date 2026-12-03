@@ -202,10 +202,11 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      任務裡每一波都檢查完（沒有問題籃）→ 有人開著任務頁時寫入 doneDay（台灣日期 YYYYMMDD）、doneAt，清單顯示「已完成」
      過了 doneDay 那天 → 清單打開時自動 status:'closed'（隱藏）
      已自動結束的任務 → 發布者或 Hub 管理員打開清單時，跳窗詢問是否先下載人員統計，再刪除（可選「先保留」，當天不再問）
+     任務 statsAt／statsBy／statsByName：最後一次從「⋯」下載人員統計的時間和人（v2026-12-03-6）；有的話刪除提示改成「已下載過，直接刪除」
    手機推播（v2026-12-03-4）：push_subs/{endpoint 雜湊} 這支手機要收哪幾個倉（topics: seeding:汐止倉）；order-batcher 發布任務寫 push_outbox，
      Cloud Function（本 repo notify/，codebase notify）發送。sw.js 收推播、點通知開任務清單；manifest.webmanifest 讓 iPhone 能加入主畫面（iPhone 一定要從主畫面開才有推播）。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-03-5';
+const SEED_VERSION = '2026-12-03-6';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -697,23 +698,24 @@ function askCleanup(){
   const m = $('#modal'), sh = $('#sheet'); m.hidden = false;
   sh.innerHTML = `<b style="font-size:18px">任務即將自動刪除</b>
     <p>「${esc(t.name)}」${fmtDay(t.doneDay)} 已全部檢查完成並自動結束，現在要刪除（連同撿貨／播種／檢查紀錄）。</p>
-    <p class="muted">刪除前要先下載人員統計 Excel 嗎？刪除後就無法再下載。</p>
+    ${t.statsAt ? `<div class="banner ok" style="font-size:15px">人員統計已由 ${esc(statsText(t))}，可以直接刪除。</div>` : '<p class="muted">刪除前要先下載人員統計 Excel 嗎？刪除後就無法再下載。</p>'}
     <div class="list" style="margin-top:10px">
-      <button class="btn" id="cDl">下載人員統計，再刪除</button>
-      <button class="btn danger" id="cDel">不用下載，直接刪除</button>
+      ${t.statsAt ? `<button class="btn" id="cDel">直接刪除（已下載過）</button>
+      <button class="btn ghost" id="cDl">再下載一次，再刪除</button>` : `<button class="btn" id="cDl">下載人員統計，再刪除</button>
+      <button class="btn danger" id="cDel">不用下載，直接刪除</button>`}
       <button class="btn ghost" id="cKeep">先保留（明天再問）</button></div>
     <p class="muted" id="cMsg"></p>`;
   const close = () => { m.hidden = true; S.cleaning = false; setTimeout(askCleanup, 300); };
   const go = async dl => {
     S.cleaning = true; sh.querySelectorAll('button').forEach(b => b.disabled = true);
     try{
-      if(dl){ $('#cMsg').textContent = '下載中…'; await downloadStaffStats(t, await api.getRounds(t.id)); }
+      if(dl){ $('#cMsg').textContent = '下載中…'; await downloadStaffStats(t, await api.getRounds(t.id), false); }
       $('#cMsg').textContent = '刪除中…'; await api.deleteTask(t.id); toast(`已刪除「${t.name}」`);
       close();
     }catch(e){ $('#cMsg').textContent = (dl ? '下載或刪除失敗，任務沒有刪除：' : '刪除失敗：') + e.message; sh.querySelectorAll('button').forEach(b => b.disabled = false); S.cleaning = false; }
   };
   $('#cDl').onclick = () => go(true);
-  $('#cDel').onclick = () => { if(confirm(`確定不下載人員統計，直接刪除「${t.name}」？刪除後無法復原。`)) go(false); };
+  $('#cDel').onclick = () => { if(t.statsAt || confirm(`確定不下載人員統計，直接刪除「${t.name}」？刪除後無法復原。`)) go(false); };
   $('#cKeep').onclick = () => { try{ localStorage.setItem(snoozeKey(t.id), todayTW()); }catch(e){} close(); };
 }
 const fmtDay = d => d ? `${d.slice(4, 6)}/${d.slice(6, 8)}` : '';
@@ -989,6 +991,7 @@ function taskMenu(t){
     <div class="list" style="margin-top:10px">
       <button class="btn ghost" id="share">分享任務網址</button>
       <button class="btn ghost" id="staffXls">下載人員統計 Excel</button>
+      ${t.statsAt ? `<p class="muted" style="margin:0">上次：${esc(statsText(t))}</p>` : ''}
       ${mine ? `<button class="btn ghost" id="guestQr">👷 臨時人員 QR Code</button>` : ''}
       ${mine ? `<button class="btn ghost" id="closeTask">${t.status === 'closed' ? '重新開啟這個任務' : '結束這個任務'}</button>
       <p class="muted" style="margin:0">結束後就不會出現在大家的清單（勾「顯示已結束」仍可查看）。</p>
@@ -1582,7 +1585,8 @@ function loadXlsx(){
 }
 const fullTime = ms => { if(!ms) return ''; const d = new Date(ms), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}/${p(d.getMonth()+1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 const todayTW = () => new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Taipei'}).format(new Date()).replace(/-/g, '');
-async function downloadStaffStats(t, all){
+/* mark：下載後在任務記 statsAt／statsBy／statsByName（v2026-12-03-6），自動刪除的提示才知道有人下載過；刪除前下載那一次不用記 */
+async function downloadStaffStats(t, all, mark = true){
   await loadXlsx();
   const bs = all.filter(isBatch), rounds = all.filter(r => !isBatch(r));   // 批次另外一個分頁（v2026-12-03-2）
   const P = new Map();   // email → 統計
@@ -1631,7 +1635,13 @@ async function downloadStaffStats(t, all){
   add(picks, '撿貨明細', [5, 8, 30, 18, 12, 17]);
   XLSX.writeFile(wb, `${String(t.name || '播種任務').replace(/[\\/:*?"<>|]/g, '-')}_人員統計_${todayTW()}.xlsx`);
   toast('已下載人員統計');
+  if(mark && !me.guest && !me.viewer){
+    const st = {statsAt: Date.now(), statsBy: me.email, statsByName: me.name};
+    Object.assign(t, st);
+    api.updateTask(t.id, st).catch(() => {});
+  }
 }
+const statsText = t => t.statsAt ? `${t.statsByName || t.statsBy || ''} ${fmtTime(t.statsAt)} 下載過` : '';
 
 /* ================= 異動：取消／優先 ================= */
 function openFlagSheet(){

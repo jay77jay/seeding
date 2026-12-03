@@ -1,7 +1,7 @@
 /* 播種配貨 service worker：只負責收推播、點通知開頁面（不做離線快取，頁面一律抓最新版）
    推播內容由 notify/index.js 送出：{title, body, url, tag}
    SW_VERSION 跟 seeding.html 的 SEED_VERSION 一起改，手機才會換新版 */
-const SW_VERSION = '2026-12-03-5';
+const SW_VERSION = '2026-12-03-6';
 const HOME = new URL('./seeding.html', self.registration.scope).href;
 
 self.addEventListener('install', () => self.skipWaiting());
