@@ -13,4 +13,9 @@ EZFUN 倉庫散單播種用的手機頁。任務由整單系統 order-batcher �
 - 物流：order-batcher 沒勾「依物流分段」時一波會混多家物流，每一籃記自己的物流（`orders[].ship`），籃子圖右上角與籃子頁會標示。
 - `?demo=1`：假資料測試模式，不連資料庫（`&big=1` 多一個大型專案；`&join=DEMO` 以臨時人員身分進入；`&mix=1` 第 1 波混物流）。
 - 畫面自動測試：`tests/e2e.cjs`（Playwright，示範模式跑完撿貨、播種、檢查、異動、位置管理、大型專案、臨時人員、混物流）。`cd tests && npm i && node e2e.cjs`；Playwright 已裝在全域時加 `NODE_PATH=$(npm root -g)`。
-- 版本字串在 `seeding.html` 的 `SEED_VERSION`。
+- 手機推播（v2026-12-03-4）：任務清單上方「🔔 新任務通知」，每支手機自己勾要收哪幾個倉；order-batcher 發布任務時寫 `push_outbox`，Cloud Function（`notify/`）發送，點通知打開任務清單。發布者本人不收。iPhone 要 iOS 16.4 以上、先加入主畫面（`manifest.webmanifest`、`icons/`），從主畫面開才收得到；`sw.js` 收推播。頁面開著時新任務另有提示音＋標題閃。
+  - 資料：`push_subs/{endpoint 雜湊}`（email、endpoint、keys、topics＝`seeding:倉名`）、`push_outbox`（topic、title、body、url、tag、by、byName、app、at；Function 寫回 status、sent、removed…）、`push_rate`（每人每分鐘最多 6 則）。主題 `test`＝只送給發送者自己（測試鈕）。
+  - 其他工具要發通知：在 `push_outbox` 新增一筆，`topic` 用 `系統:對象`（例如之後的 `leave:主管`），手機端照播種頁的訂閱方式存 `push_subs`。
+  - 部署（同一個 Firebase 專案，獨立的 functions codebase，不動 Melvin 的 Hub functions）：`firebase deploy --only functions:notify`。金鑰在 `notify/.env`（不進 git，範本 `.env.example`）；公開金鑰同時寫在 `seeding.html` 的 `PUSH_KEY`。**換金鑰＝所有手機要重開通知**。
+  - 測試：規則 `tests/rules.test.mjs`（含推播 27 項）；Function `tests/notify.test.mjs`（Firestore＋Functions 模擬器，推播送到本機假伺服器，用法寫在檔案開頭）。
+- 版本字串在 `seeding.html` 的 `SEED_VERSION`（`sw.js` 的 `SW_VERSION` 一起改）。

@@ -123,6 +123,36 @@ await t('工作程式 讀 Hub 名單', false, getDoc(doc(worker, 'hub_settings/u
 await t('其他自訂登入帳號 讀禮盒', false, getDoc(doc(fakeWorker, 'xintea_giftbox/k1')));
 await t('名單外 Gmail 讀禮盒', false, getDoc(doc(stranger, 'xintea_giftbox/k1')));
 await t('員工 讀禮盒（照常）', true, getDoc(doc(staff, 'xintea_giftbox/k1')));
+// ── 手機推播（2026-12-03）：push_subs 只碰自己的、push_outbox 只能以自己名義新增
+const SUB = {email: 'a@x.com', endpoint: 'https://push.example/abc', keys: {p256dh: 'k', auth: 'a'}, topics: ['seeding:汐止倉'], app: 'seeding', ua: 'x', at: 1};
+await t('員工 建立自己的訂閱', true, setDoc(doc(staff, 'push_subs/s1'), SUB));
+await t('員工 讀自己的訂閱', true, getDoc(doc(staff, 'push_subs/s1')));
+await t('員工 改自己的訂閱（換倉庫）', true, setDoc(doc(staff, 'push_subs/s1'), {...SUB, topics: ['seeding:東門倉']}));
+await t('員工 用別人的 email 建訂閱', false, setDoc(doc(staff, 'push_subs/s2'), {...SUB, email: 'up@x.com'}));
+await t('員工 訂閱多塞欄位', false, setDoc(doc(staff, 'push_subs/s3'), {...SUB, admin: true}));
+await t('員工 訂閱主題超過 10 個', false, setDoc(doc(staff, 'push_subs/s3'), {...SUB, topics: Array.from({length: 11}, (_, i) => 'seeding:' + i)}));
+await t('別的員工 讀我的訂閱', false, getDoc(doc(upper, 'push_subs/s1')));
+await t('別的員工 列出所有訂閱', false, getDocs(collection(upper, 'push_subs')));
+await t('別的員工 刪我的訂閱', false, deleteDoc(doc(upper, 'push_subs/s1')));
+await t('同一支手機換別的員工登入（改成自己）', true, setDoc(doc(upper, 'push_subs/s1'), {...SUB, email: 'up@x.com'}));
+await t('原本的員工 刪掉已經是別人的訂閱', false, deleteDoc(doc(staff, 'push_subs/s1')));
+await t('現在的主人 刪自己的訂閱', true, deleteDoc(doc(upper, 'push_subs/s1')));
+await t('陌生人 建訂閱', false, setDoc(doc(stranger, 'push_subs/s4'), {...SUB, email: 'x@x.com'}));
+await t('訪客 建訂閱', false, setDoc(doc(visitor, 'push_subs/s4'), {...SUB, email: 'v@x.com'}));
+await t('匿名 建訂閱', false, setDoc(doc(anon, 'push_subs/s4'), {...SUB, email: ''}));
+const OUT = {topic: 'seeding:汐止倉', title: '📦 新播種任務・汐止倉', body: '暮雨｜120 單', url: 'https://jay77jay.github.io/seeding/seeding.html', by: 'a@x.com', byName: 'A', app: 'order-batcher', at: 1};
+await t('員工 發通知', true, setDoc(doc(staff, 'push_outbox/o1'), OUT));
+await t('員工 看自己發的通知結果', true, getDoc(doc(staff, 'push_outbox/o1')));
+await t('員工 冒用別人名義發通知', false, setDoc(doc(staff, 'push_outbox/o2'), {...OUT, by: 'up@x.com'}));
+await t('員工 發通知多塞欄位', false, setDoc(doc(staff, 'push_outbox/o2'), {...OUT, status: 'sent'}));
+await t('員工 通知標題太長', false, setDoc(doc(staff, 'push_outbox/o2'), {...OUT, title: 'x'.repeat(81)}));
+await t('員工 改已發的通知', false, updateDoc(doc(staff, 'push_outbox/o1'), {title: 'y'}));
+await t('員工 刪已發的通知', false, deleteDoc(doc(staff, 'push_outbox/o1')));
+await t('別的員工 看我發的通知', false, getDoc(doc(upper, 'push_outbox/o1')));
+await t('陌生人 發通知', false, setDoc(doc(stranger, 'push_outbox/o3'), {...OUT, by: 'x@x.com'}));
+await t('訪客 發通知', false, setDoc(doc(visitor, 'push_outbox/o3'), {...OUT, by: 'v@x.com'}));
+await t('員工 讀發送次數表', false, getDoc(doc(staff, 'push_rate/a@x.com')));
+await t('員工 改發送次數表', false, setDoc(doc(staff, 'push_rate/a@x.com'), {win: 1, n: 0}));
 // ── 匿名、沒登入、臨時人員：原本的規則不變
 await t('沒登入 讀空櫃', true, getDoc(doc(nobody, 'storage_units/u1')));
 await t('沒登入 送預約', true, addDoc(collection(nobody, 'storage_bookings'), {unitId: 'u1', name: 'n', phone: 'p', email: 'e', startDate: 'd'}));

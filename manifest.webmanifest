@@ -1,0 +1,16 @@
+{
+  "name": "播種配貨",
+  "short_name": "播種",
+  "description": "EZFUN 播種配貨：新任務會推播到手機",
+  "id": "./seeding.html",
+  "start_url": "./seeding.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f3f5f7",
+  "theme_color": "#1c2630",
+  "lang": "zh-Hant",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

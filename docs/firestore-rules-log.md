@@ -2,6 +2,17 @@
 
 Hub 所有系統共用同一份規則。改規則前，先在 Firebase 模擬器跑 `tests/rules.test.mjs`；發布後若有異常，到 Firebase 後台 Firestore → 規則 → 左側版本紀錄還原。
 
+## 2026-12-03 手機推播：push_subs、push_outbox、push_rate（尚未發布）
+
+- **為什麼**：同仁不知道有新的播種任務（Discord 訊息被洗掉）。改成 order-batcher 發布時推播到手機，設計見 `README.md`「手機推播」。
+- **改了什麼**
+  - 預設規則排除 `push_subs`、`push_outbox`、`push_rate`（不再讓所有員工讀寫）
+  - `push_subs/{id}`：員工只能讀、刪自己的（email＝自己）；建立／更新時 email 一定是自己、欄位限定、topics 最多 10 個。同一支手機換人登入可以改成自己的
+  - `push_outbox/{id}`：員工只能新增、`by` 一定是自己、欄位與長度限定；只能讀自己發的（看結果），不能改、刪
+  - `push_rate`：前端完全不能讀寫（只有 Cloud Function 用 Admin SDK）
+- **測試**：模擬器 106 項全過（新增推播 27 項，原有 79 項不變）。
+- **發布**：待 Jay 同意後 `firebase deploy --only firestore:rules`；發布前先確認線上版＝repo 12/2 版（沒有別人改過），還原點就是那一版。
+
 ## 2026-12-02 心茶 B2B 工作程式可以讀寫禮盒工具
 
 - **症狀**：12/2 心茶第 1 段「禮盒增加數」失敗：`⚠ 讀取資料失敗：Missing or insufficient permissions`（10:32、10:53 兩次）。

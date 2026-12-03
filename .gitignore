@@ -1,2 +1,8 @@
 tests/node_modules/
 tests/package-lock.json
+notify/node_modules/
+notify/.env
+notify/.env.*
+!notify/.env.example
+.firebase/
+*.log
