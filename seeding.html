@@ -4,6 +4,12 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1c2630">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="播種">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <title>播種配貨</title>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
@@ -89,6 +95,13 @@ details.grp[open]>summary::before{content:'▾ ';}
 .lines li.put{background:var(--ok-bg);border-color:var(--ok)}
 .lines li.put .ck{background:var(--ok);border-color:var(--ok);color:#fff}
 .banner{border-radius:10px;padding:10px 14px;margin-bottom:10px;font-weight:700}
+/* 手機推播（v2026-12-03-4） */
+.bell{display:flex;align-items:center;gap:10px;width:100%;text-align:left;cursor:pointer;margin-bottom:10px;border-radius:10px;padding:10px 14px;border:1px solid var(--line);background:#fff}
+.bell.off{background:var(--pri-bg);border-color:#e9b25a}
+.bell .b1{font-weight:700}.bell .b2{font-size:13px;color:var(--mute)}
+.steps{margin:8px 0;padding-left:22px}.steps li{margin:6px 0}
+.chk{display:flex;align-items:center;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#fff}
+.chk input{width:20px;height:20px}
 .banner.cancel{background:var(--warn);color:#fff;font-size:20px}
 .banner.pri{background:var(--pri-bg);color:var(--pri);border:2px solid var(--pri)}
 .banner.info{background:var(--soft);color:var(--steel)}
@@ -183,8 +196,10 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      任務裡每一波都檢查完（沒有問題籃）→ 有人開著任務頁時寫入 doneDay（台灣日期 YYYYMMDD）、doneAt，清單顯示「已完成」
      過了 doneDay 那天 → 清單打開時自動 status:'closed'（隱藏）
      已自動結束的任務 → 發布者或 Hub 管理員打開清單時，跳窗詢問是否先下載人員統計，再刪除（可選「先保留」，當天不再問）
+   手機推播（v2026-12-03-4）：push_subs/{endpoint 雜湊} 這支手機要收哪幾個倉（topics: seeding:汐止倉）；order-batcher 發布任務寫 push_outbox，
+     Cloud Function（本 repo notify/，codebase notify）發送。sw.js 收推播、點通知開任務清單；manifest.webmanifest 讓 iPhone 能加入主畫面（iPhone 一定要從主畫面開才有推播）。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-03-3';
+const SEED_VERSION = '2026-12-03-4';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -203,7 +218,7 @@ const api = DEMO ? demoApi() : fireApi();
 const ALL_WH = ['松江倉','承德倉','信義倉','東門倉','汐止倉','南京倉','中和倉'];   // 訪客可以看任何倉（規則允許讀全部播種任務）
 /* v2026-11-30-11 訪客（me.viewer）只能看：所有寫入一律擋下（規則也會擋，這裡先擋免得畫面先變了又跳回） */
 const VIEWER_MSG = '訪客只能看，不能修改';
-['join', 'updateRound', 'updateTask', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setSettings', 'addLog', 'deleteTask'].forEach(k => {
+['join', 'updateRound', 'updateTask', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setSettings', 'addLog', 'deleteTask', 'savePushSub', 'sendPush'].forEach(k => {
   const f = api[k]; if(f) api[k] = (...a) => me && me.viewer ? Promise.reject(new Error(VIEWER_MSG)) : f(...a);
 });
 
@@ -318,6 +333,11 @@ function fireApi(){
       }
       await T(taskId).delete();
     },
+    // ---- 手機推播（v2026-12-03-4）
+    savePushSub(id, x){ return db.collection('push_subs').doc(id).set(x); },
+    deletePushSub(id){ return db.collection('push_subs').doc(id).delete(); },
+    async sendPush(x){ const r = await db.collection('push_outbox').add({...x, by: me.email, byName: me.name, app: 'seeding', at: Date.now()}); return r.id; },
+    async getOutbox(id){ const d = await db.collection('push_outbox').doc(id).get({source: 'server'}); return d.exists ? d.data() : null; },
   };
 }
 
@@ -362,12 +382,16 @@ function demoApi(){
   const setPath = (obj, path, v) => { const ks = path.split('.'); let o = obj; ks.slice(0,-1).forEach(k => o = o[k] = o[k] || {}); if(v === null) delete o[ks.at(-1)]; else o[ks.at(-1)] = v; };
   const prefs = {}, prefSubs = new Set();
   const setPref = (email, wh) => { prefs[email] = wh; prefSubs.forEach(f => f()); };
-  window.__demo = {task, rounds, emit, setPref, locDocs};   // __demo.setPref('me@test', '東門倉') 模擬在 Hub 換倉
+  // __demo.newTask() 模擬別人剛發布一個汐止倉任務（測試頁面開著時的提示音／標題閃）
+  const extra = [];
+  const newTask = (wh = '汐止倉') => { extra.push({...task, id: 'demo' + (extra.length + 2), name: '新任務 ' + (extra.length + 2), wh, createdBy: 'boss@test', createdByName: '主管', assignees: [], members: [], createdAt: Date.now()}); emit(); };
+  const outbox = {}; window.__demoOutbox = outbox;
+  window.__demo = {task, rounds, emit, setPref, locDocs, newTask};   // __demo.setPref('me@test', '東門倉') 模擬在 Hub 換倉
   return {
     onAuth(cb){ authCb = cb; setTimeout(() => cb(joinDemo ? guestUser : {email:'me@test', displayName:'測試員'}), 0); },
     login(){}, async logout(){ if(joinDemo){ guestUser = null; authCb(null); return; } location.reload(); },
     async profile(){ return {ok:true, blocked:false, admin:true, name:'測試員', warehouses:['汐止倉', '東門倉']}; },
-    watchTasks(cb){ const f = () => cb([task, ...(bigDemo ? [bigTask] : [])].filter(t => !t.deleted)); subs.add(f); f(); return () => subs.delete(f); },
+    watchTasks(cb){ const f = () => cb([task, ...(bigDemo ? [bigTask] : []), ...extra].filter(t => !t.deleted)); subs.add(f); f(); return () => subs.delete(f); },
     watchTask(id, cb){ const f = () => { const [t, rs] = pick(id); cb(t.deleted ? null : {...t}, rs.map(r => JSON.parse(JSON.stringify(r)))); }; subs.add(f); f(); return () => subs.delete(f); },
     async join(){},
     async updateRound(tid, rid, patch){ const r = pick(tid)[1].find(x => x.id === rid); for(const [k, v] of Object.entries(patch)) setPath(r, k, v); emit(); },
@@ -396,11 +420,20 @@ function demoApi(){
     async getWhPref(email){ return prefs[email] || ''; },
     async setWhPref(email, wh){ setPref(email, wh); },
     watchWhPref(email, cb){ const f = () => cb(prefs[email] || ''); prefSubs.add(f); f(); return () => prefSubs.delete(f); },
+    // 推播示範：訂閱只記在記憶體；測試通知直接用 service worker 在本機跳一則（不經過伺服器）
+    async savePushSub(id, x){ window.__demoSub = {id, ...x}; },
+    async deletePushSub(){ window.__demoSub = null; },
+    async sendPush(x){
+      const id = 'o' + Date.now(); outbox[id] = {...x, status: 'sent', sent: window.__demoSub ? 1 : 0, targets: window.__demoSub ? 1 : 0};
+      try{ if(Notification.permission === 'granted') await (await navigator.serviceWorker.ready).showNotification(x.title, {body: x.body, icon: 'icons/icon-192.png', tag: 'test', data: {url: x.url}}); }catch(e){}
+      return id;
+    },
+    async getOutbox(id){ return outbox[id] || null; },
   };
 }
 
 /* ================= 狀態與工具 ================= */
-const S = {batches: [], bid: null, bq: '', ttab: {}, loc: {wh: null, unsub: null, base: new Map(), fix: new Map(), groups: []}, locFixAll: null, listTab: (() => { try{ return localStorage.getItem('seedListTab') || 'daily'; }catch(e){ return 'daily'; } })(), q:'', view:'login', taskId:null, task:null, rounds:[], rid:null, mode:'pick', itemKey:null, slot:null, showClosed:false, unsub:null, unsubTasks:null, tasks:[], warned:{}};
+const S = {alerted: new Set(), tasksSince: 0, batches: [], bid: null, bq: '', ttab: {}, loc: {wh: null, unsub: null, base: new Map(), fix: new Map(), groups: []}, locFixAll: null, listTab: (() => { try{ return localStorage.getItem('seedListTab') || 'daily'; }catch(e){ return 'daily'; } })(), q:'', view:'login', taskId:null, task:null, rounds:[], rid:null, mode:'pick', itemKey:null, slot:null, showClosed:false, unsub:null, unsubTasks:null, tasks:[], warned:{}};
 const round = () => S.rounds.find(r => r.id === S.rid);
 const faceOf = slot => slot <= PER_FACE ? 'A' : 'B';
 const pkey = (slot, k) => `${slot}_${k}`;
@@ -623,7 +656,7 @@ function openTasks(){
   if(S.pendingWh && me.warehouses.includes(S.pendingWh) && S.pendingWh !== me.wh) setWh(S.pendingWh, false);
   S.pendingWh = null;
   const u = new URL(location.href); u.searchParams.delete('task'); history.replaceState(null, '', u);
-  if(!S.unsubTasks) S.unsubTasks = api.watchTasks(ts => { S.tasks = ts; autoCloseDone(ts); if(S.view === 'tasks'){ render(); askCleanup(); } });
+  if(!S.unsubTasks){ S.tasksSince = Date.now() - 3000; S.unsubTasks = api.watchTasks(ts => { newTaskAlert(ts); S.tasks = ts; autoCloseDone(ts); if(S.view === 'tasks'){ render(); askCleanup(); } }); }
   render(); askCleanup();
 }
 /* 完成的任務：完成那天之後自動結束（隱藏）。誰打開清單都會幫忙寫，寫失敗就下次再試 */
@@ -679,6 +712,7 @@ function renderTasks(app){
     <div class="card row"><div><div class="muted">${esc(me.name)}（${esc(me.email)}）</div>
       <div style="font-size:17px">📍 <b>${me.wh ? esc(me.wh) : '未選倉庫'}</b>${me.warehouses.length > 1 ? ' <button class="btn ghost small" id="swWh" style="display:inline-block;width:auto;padding:2px 10px;font-size:13px">切換</button>' : ''}</div></div>
       <button class="btn ghost small" id="logout" style="flex:none">登出</button></div>
+    ${pushBell()}
     ${me.locMgr && me.wh ? `<button class="btn ghost" id="locMgr" style="margin-bottom:10px">📦 ${esc(me.wh)}商品位置管理${S.loc.wh === me.wh && S.loc.fix.size ? `（${S.loc.fix.size} 筆待修正）` : ''}</button>` : ''}
     ${nBig ? `<div class="seg"><button data-lt="daily" class="${tab === 'daily' ? 'on' : ''}">日常出貨（${open.length - nBig}）</button><button data-lt="big" class="${tab === 'big' ? 'on' : ''}">大型專案（${nBig}）</button></div>` : ''}
     <div class="list">${list.map(t => { const asg = (t.assignees || []).includes(me.email), ships = taskShips(t, []);
@@ -696,6 +730,7 @@ function renderTasks(app){
   $('#logout').onclick = () => api.logout();
   const sw = $('#swWh'); if(sw) sw.onclick = () => chooseWh(openTasks);
   const lm = $('#locMgr'); if(lm) lm.onclick = () => openLocs();
+  const pb = $('#pushBell'); if(pb) pb.onclick = pushDialog;
   app.querySelectorAll('[data-lt]').forEach(b => b.onclick = () => { S.listTab = b.dataset.lt; try{ localStorage.setItem('seedListTab', S.listTab); }catch(e){} render(); });
 }
 /* 大型專案：發布時勾的（order-batcher v1.38 起寫 big）；更早的任務超過 10 波就當大型 */
@@ -1584,6 +1619,173 @@ function openFlagSheet(){
 }
 $('#modal').onclick = e => { if(e.target.id === 'modal') $('#modal').hidden = true; };
 
+/* ================= 手機推播（v2026-12-03-4）=================
+   開通知：瀏覽器給一組推播訂閱 → 存 push_subs/{endpoint 雜湊}（email、topics＝要收哪幾個倉的新任務）。
+   order-batcher 發布任務時寫 push_outbox，Cloud Function（seeding/notify）發送；點通知打開任務清單（sw.js）。
+   iPhone：iOS 16.4 以上，而且要先「加入主畫面」、從主畫面的圖示打開才能開通知（Safari 分頁裡沒有推播）。
+   這支手機的設定記在 localStorage seedPush {id, whs, email, at}；登入時若已開過，會把訂閱重新存一次（瀏覽器可能換新訂閱、或換人登入）。
+   頁面開著時另外有提示音＋標題閃（newTaskAlert），不靠推播。 */
+const PUSH_KEY = 'BKXxx1a9qrusgENQ8F4dRC-cQ0Kp1FHxwjZcBSk7v_AEK9ubsy6ApTUfcfOPIrzOUnStm2GB-qyL7TClKohITdA';   // VAPID 公開金鑰（私鑰在 notify/.env）
+const LS_PUSH = 'seedPush';
+const HOME_URL = new URL('seeding.html', location.href).href;
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const inAppBrowser = /Line\/|FBAN|FBAV|Instagram/i.test(navigator.userAgent);
+const pushPref = () => { try{ return JSON.parse(localStorage.getItem(LS_PUSH) || 'null'); }catch(e){ return null; } };
+const setPushPref = v => { try{ v ? localStorage.setItem(LS_PUSH, JSON.stringify(v)) : localStorage.removeItem(LS_PUSH); }catch(e){} };
+const pushWhs = () => me.warehouses.length ? me.warehouses : ALL_WH;   // 沒設倉庫的管理員可以選全部
+let swReg = null;
+if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
+  navigator.serviceWorker.register('sw.js').then(r => { swReg = r; }).catch(() => {});
+  navigator.serviceWorker.addEventListener('message', e => {
+    // 點了通知、而播種頁本來就開著：在清單就重畫；正在任務裡不打斷，只提醒
+    if(!e.data || e.data.type !== 'openTasks' || !me) return;
+    if(S.view === 'tasks') render(); else if(S.view !== 'login') toast('🔔 有新的播種任務，回到任務清單就看得到', 5000);
+  });
+}
+const swReady = () => swReg ? Promise.resolve(swReg) : Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => setTimeout(() => no(new Error('通知元件載入逾時，請重新整理再試')), 8000))]);
+/* 這支手機目前的狀態 */
+function pushState(){
+  if(inAppBrowser) return 'inapp';
+  if(isIOS && !isStandalone()) return 'ios-install';
+  if(!pushSupported()) return 'unsupported';
+  if(Notification.permission === 'denied') return 'denied';
+  const p = pushPref();
+  return Notification.permission === 'granted' && p && p.email === me.email ? 'on' : 'off';
+}
+const b64u = s => { const b = atob((s + '='.repeat((4 - s.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, c => c.charCodeAt(0)); };
+async function subId(endpoint){ const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint)); return [...new Uint8Array(h)].slice(0, 16).map(b => b.toString(16).padStart(2, '0')).join(''); }
+async function pushSave(sub, whs){
+  const j = sub.toJSON(), id = await subId(j.endpoint);
+  await api.savePushSub(id, {email: me.email, endpoint: j.endpoint, keys: {p256dh: j.keys.p256dh, auth: j.keys.auth}, topics: whs.map(w => 'seeding:' + w), app: 'seeding', ua: navigator.userAgent.slice(0, 200), at: Date.now()});
+  const old = pushPref(); if(old && old.id && old.id !== id) api.deletePushSub(old.id).catch(() => {});   // 瀏覽器換了新訂閱：舊的刪掉
+  setPushPref({id, whs, email: me.email, at: Date.now()});
+}
+async function pushEnable(whs){
+  // 先要權限：iPhone 規定要在按下按鈕的當下要，中間不能先等別的事
+  const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+  if(perm !== 'granted') throw new Error(perm === 'denied' ? '通知被拒絕了，要到手機設定裡打開（見下方說明）' : '還沒有允許通知，請再按一次並選「允許」');
+  const reg = await swReady();
+  let sub = await reg.pushManager.getSubscription();
+  try{ if(!sub) sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: b64u(PUSH_KEY)}); }
+  catch(e){
+    console.warn('推播訂閱失敗', e);
+    throw new Error(e.name === 'NotAllowedError' ? '手機或瀏覽器沒有允許通知（看下方「收不到通知？」）' : '連不上推播服務，請確認網路後再按一次（' + (e.message || e.name) + '）');
+  }
+  await pushSave(sub, whs);
+}
+async function pushDisable(){
+  const p = pushPref();
+  if(p && p.id) await api.deletePushSub(p.id).catch(() => {});
+  try{ const sub = await (await swReady()).pushManager.getSubscription(); if(sub) await sub.unsubscribe(); }catch(e){}
+  setPushPref(null);
+}
+/* 登入後：已經開過通知就把訂閱重新存一次（一天最多一次；換人登入或訂閱換新時馬上存） */
+async function pushSync(){
+  if(!me || me.viewer || me.guest || !pushSupported() || Notification.permission !== 'granted') return;
+  const p = pushPref(); if(!p) return;
+  try{
+    const reg = await swReady();
+    let sub = await reg.pushManager.getSubscription();
+    if(!sub) sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: b64u(PUSH_KEY)});
+    const same = p.email === me.email, id = await subId(sub.endpoint);
+    if(same && id === p.id && Date.now() - (p.at || 0) < 864e5) return;
+    await pushSave(sub, same ? p.whs.filter(w => pushWhs().includes(w)) : (me.wh ? [me.wh] : []));
+  }catch(e){ console.warn('推播訂閱更新失敗', e); }
+}
+/* 傳測試通知給自己，等 Cloud Function 回報結果 */
+async function pushTest(msgEl){
+  msgEl.textContent = '送出中…';
+  const id = await api.sendPush({topic: 'test', title: '🔔 測試通知', body: `${me.name}，這支手機收得到新播種任務的通知了`, url: HOME_URL, tag: 'test'});
+  for(let i = 0; i < 20; i++){
+    await new Promise(r => setTimeout(r, 1000));
+    const x = await api.getOutbox(id).catch(() => null);
+    if(!x || !x.status) continue;
+    if(x.status === 'sent') return msgEl.textContent = x.sent ? `✅ 已送出到你的 ${x.sent} 台裝置。幾秒內沒跳出來的話，看下方「收不到通知」。` : '⚠ 沒有找到你開過通知的裝置，請先按「開啟通知」。';
+    if(x.status === 'rate_limited') return msgEl.textContent = '⚠ 一分鐘內發太多則了，等一分鐘再試。';
+    return msgEl.textContent = '⚠ 通知服務回報：' + x.status;
+  }
+  msgEl.textContent = '⚠ 通知服務沒有回應（可能還沒啟用），請告訴管理員。';
+}
+const PUSH_HELP = `<details style="margin-top:12px"><summary class="muted">收不到通知？</summary><ul class="steps muted">
+  <li>iPhone：<b>設定 → 通知 → 播種</b>，打開「允許通知」；專注模式（勿擾）會擋通知。</li>
+  <li>Android：<b>設定 → 應用程式 → Chrome → 通知</b> 要打開；省電模式可能延遲通知。</li>
+  <li>手機清除瀏覽器資料、換手機、刪掉主畫面圖示之後，要重新開一次通知。</li></ul></details>`;
+function pushDialog(){
+  const m = $('#modal'), sh = $('#sheet'), st = pushState(); m.hidden = false;
+  const close = `<button class="btn ghost" id="pClose" style="margin-top:10px">關閉</button>`;
+  const head = `<b style="font-size:18px">🔔 新任務通知</b><p class="muted" style="margin:4px 0 10px">有新的播種任務，手機會直接跳通知，點一下就打開任務清單。每支手機要各自設定一次。</p>`;
+  if(st === 'inapp') sh.innerHTML = head + `<div class="banner" style="background:var(--warn-bg);color:var(--warn)">LINE／Facebook 內建瀏覽器不能開通知。</div><p>請點右上角「⋯」，選「用 Safari 開啟」或「用 Chrome 開啟」，再設定一次。</p>` + close;
+  else if(st === 'ios-install') sh.innerHTML = head + `<div class="banner" style="background:var(--pri-bg);color:var(--pri)">iPhone 要先把播種頁加到主畫面，才能收通知</div>
+    <ol class="steps"><li>用 <b>Safari</b> 打開這一頁（現在就是）</li>
+      <li>點畫面下方中間的 <b>分享</b> 按鈕（方框加向上箭頭 ⬆️）</li>
+      <li>往下滑，點 <b>加入主畫面</b>，再點右上角 <b>新增</b></li>
+      <li>回到手機桌面，點黃黑色的 <b>「播種」</b> 圖示打開、登入</li>
+      <li>在任務清單上方按 <b>🔔 開啟新任務通知</b> → <b>允許</b></li></ol>
+    <p class="muted">需要 iOS 16.4 以上（設定 → 一般 → 關於本機 → iOS 版本）。之後都從主畫面的「播種」圖示開，就不用再登入一次 Safari。</p>` + close;
+  else if(st === 'unsupported') sh.innerHTML = head + `<p>這個瀏覽器不支援推播通知。Android 請用 <b>Chrome</b> 打開播種頁；iPhone 請用 Safari 並加到主畫面（iOS 16.4 以上）。</p>` + close;
+  else if(st === 'denied') sh.innerHTML = head + `<div class="banner" style="background:var(--warn-bg);color:var(--warn)">通知被拒絕了，要到設定裡重新打開</div>
+    <ul class="steps"><li>Android（Chrome）：點網址列左邊的 <b>⚙／鎖頭圖示 → 權限 → 通知 → 允許</b>，再重新整理這一頁。主畫面圖示開的：長按圖示 → 應用程式資訊 → 通知 → 打開。</li>
+      <li>iPhone：<b>設定 → 通知 → 播種 → 允許通知</b>，再回來重新打開播種。</li></ul>` + close;
+  else {
+    const p = pushPref(), on = st === 'on', sel = on ? p.whs : (me.wh ? [me.wh] : []);
+    sh.innerHTML = head + `${on ? '<div class="banner" style="background:var(--ok-bg);color:var(--ok)">✅ 這支手機已開啟通知</div>' : ''}
+      <p style="margin:6px 0"><b>要收哪幾個倉的新任務？</b></p>
+      <div class="list">${pushWhs().map((w, i) => `<label class="chk"><input type="checkbox" data-pw="${i}" ${sel.includes(w) ? 'checked' : ''}> ${esc(w)}</label>`).join('')}</div>
+      <p class="muted">自己發布的任務不會通知自己。</p>
+      <div class="list" style="margin-top:10px">
+        <button class="btn" id="pOn">${on ? '儲存' : '開啟通知'}</button>
+        ${on ? '<button class="btn sec" id="pTest">傳一則測試通知給我</button><button class="btn ghost" id="pOff">關閉這支手機的通知</button>' : ''}</div>
+      <p id="pMsg" style="font-weight:700"></p>
+      ${!isIOS && !isStandalone() ? '<p class="muted">Android 建議也加到主畫面（Chrome 右上角 ⋮ → 加到主畫面），比較好找。</p>' : ''}
+      ${PUSH_HELP}` + close;
+    const msg = $('#pMsg');
+    $('#pOn').onclick = async () => {
+      const whs = [...sh.querySelectorAll('[data-pw]')].filter(c => c.checked).map(c => pushWhs()[Number(c.dataset.pw)]);
+      if(!whs.length){ msg.textContent = '請至少勾一個倉庫（不想收通知請按「關閉」）'; return; }
+      $('#pOn').disabled = true; msg.textContent = '設定中…';
+      try{ await pushEnable(whs); toast('✅ 已開啟通知：' + whs.join('、'), 3000); pushDialog(); if(!on) setTimeout(() => $('#pTest') && $('#pTest').click(), 300); render(); }
+      catch(e){ msg.textContent = '⚠ ' + e.message; $('#pOn').disabled = false; if(Notification.permission === 'denied') setTimeout(pushDialog, 1500); }
+    };
+    if(on){
+      $('#pTest').onclick = async () => { $('#pTest').disabled = true; try{ await pushTest(msg); }catch(e){ msg.textContent = '⚠ 送出失敗：' + e.message; } $('#pTest').disabled = false; };
+      $('#pOff').onclick = async () => { if(!confirm('關閉後這支手機就收不到新任務通知，確定？')) return; await pushDisable(); toast('已關閉通知'); m.hidden = true; render(); };
+    }
+  }
+  $('#pClose').onclick = () => { m.hidden = true; };
+}
+function pushBell(){
+  if(!me || me.viewer || me.guest) return '';
+  const st = pushState(), p = pushPref();
+  return st === 'on'
+    ? `<button class="bell" id="pushBell"><span style="font-size:22px">🔔</span><span style="flex:1"><span class="b1">新任務通知：已開啟</span><br><span class="b2">${esc((p.whs || []).join('、'))}・點這裡設定或測試</span></span><span class="b2">›</span></button>`
+    : `<button class="bell off" id="pushBell"><span style="font-size:22px">🔔</span><span style="flex:1"><span class="b1">開啟新任務通知</span><br><span class="b2">有新的播種任務，手機會直接跳通知</span></span><span class="b2">›</span></button>`;
+}
+/* 頁面開著時有新任務：響兩聲＋震動＋標題閃（推播之外的補強；第一次載入、自己發布的不響） */
+let audioCtx = null;
+addEventListener('pointerdown', () => { try{ if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if(audioCtx.state === 'suspended') audioCtx.resume(); }catch(e){} }, {capture: true});
+function beep(){
+  if(!audioCtx) return;
+  try{ [0, .22].forEach((t, i) => { const o = audioCtx.createOscillator(), g = audioCtx.createGain(); o.frequency.value = i ? 1175 : 880; o.connect(g); g.connect(audioCtx.destination);
+    const s = audioCtx.currentTime + t; g.gain.setValueAtTime(.0001, s); g.gain.exponentialRampToValueAtTime(.3, s + .02); g.gain.exponentialRampToValueAtTime(.0001, s + .18); o.start(s); o.stop(s + .2); }); }catch(e){}
+}
+const BASE_TITLE = document.title;
+function flashTitle(text){
+  clearInterval(flashTitle.h); let n = 0;
+  flashTitle.h = setInterval(() => { document.title = n++ % 2 ? BASE_TITLE : text; if(n > 40 || (n > 8 && document.visibilityState === 'visible' && document.hasFocus())){ clearInterval(flashTitle.h); document.title = BASE_TITLE; } }, 800);
+}
+function newTaskAlert(ts){
+  if(!me || me.guest) return;
+  const since = S.tasksSince || 0;
+  const fresh = ts.filter(t => !S.alerted.has(t.id) && (t.createdAt || 0) > since && t.createdBy !== me.email && taskAccess(t) === 'ok' && t.status !== 'closed');
+  ts.forEach(t => S.alerted.add(t.id));
+  if(!fresh.length) return;
+  beep(); buzz([200, 100, 200]);
+  toast(`🔔 新播種任務：${fresh.map(t => t.name).join('、')}`, 6000);
+  flashTitle('🔔 新播種任務');
+}
+
 /* ================= 啟動 ================= */
 const syncNet = () => $('#net').hidden = navigator.onLine;
 addEventListener('online', syncNet); addEventListener('offline', syncNet); syncNet();
@@ -1613,6 +1815,7 @@ api.onAuth(async (user, err) => {
   const want = new URLSearchParams(location.search).get('task');
   const go = () => want ? openTask(want) : openTasks();
   if(!me.wh && me.warehouses.length) chooseWh(go); else go();
+  pushSync();
 });
 </script>
 </body>

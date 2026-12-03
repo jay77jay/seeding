@@ -1,0 +1,12 @@
+{
+  "name": "ezfun-notify",
+  "private": true,
+  "description": "EZFUN 手機推播：各工具在 Firestore push_outbox 寫一筆，這裡負責發到訂閱的手機（Web Push）。部署：firebase deploy --only functions:notify",
+  "main": "index.js",
+  "engines": { "node": "22" },
+  "dependencies": {
+    "firebase-admin": "^12.7.0",
+    "firebase-functions": "^6.3.2",
+    "web-push": "^3.6.7"
+  }
+}

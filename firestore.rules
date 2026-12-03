@@ -67,8 +67,28 @@ service cloud.firestore {
     // ===== 預設：Hub 名單內的員工才能讀寫 =====
     // 規則是「任一條允許就允許」，所以下面三個 Hub 集合要從預設排除，才能各自鎖住
     match /{coll}/{document=**} {
-      allow read, write: if isMember() && !(coll in ['hub_settings', 'hub_user_prefs', 'hub_access_requests']);
+      allow read, write: if isMember() && !(coll in ['hub_settings', 'hub_user_prefs', 'hub_access_requests', 'push_subs', 'push_outbox', 'push_rate']);
     }
+
+    // ===== 手機推播（2026-12-03，seeding/notify 的 Cloud Function 負責發送）=====
+    // 訂閱：每支手機一筆（id＝endpoint 雜湊），只能讀、寫、刪自己的；同一支手機換人登入時可以改成自己
+    match /push_subs/{id} {
+      allow read, delete: if isMember() && resource.data.email == myEmail();
+      allow create, update: if isMember() && request.resource.data.email == myEmail()
+        && request.resource.data.keys().hasOnly(['email', 'endpoint', 'keys', 'topics', 'app', 'ua', 'at', 'lastOk'])
+        && request.resource.data.endpoint is string && request.resource.data.endpoint.size() < 1000
+        && request.resource.data.topics is list && request.resource.data.topics.size() <= 10;
+    }
+    // 要發的通知：Hub 名單內的人才能新增，發送者一定是自己；只能看自己發的（看結果），不能改、不能刪
+    match /push_outbox/{id} {
+      allow get: if isMember() && resource.data.by == myEmail();
+      allow create: if isMember() && request.resource.data.by == myEmail()
+        && request.resource.data.keys().hasOnly(['topic', 'title', 'body', 'url', 'tag', 'by', 'byName', 'app', 'at'])
+        && request.resource.data.topic is string && request.resource.data.topic.size() <= 60
+        && request.resource.data.title is string && request.resource.data.title.size() <= 80
+        && request.resource.data.body is string && request.resource.data.body.size() <= 200;
+    }
+    // push_rate（每人每分鐘發送次數）：只有 Cloud Function 讀寫，前端一律不能碰
 
     // ===== Hub 名單與全域設定：員工可以讀，只有 Hub 管理員可以改 =====
     match /hub_settings/{doc} {

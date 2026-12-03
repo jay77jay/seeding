@@ -1,0 +1,7 @@
+{
+  "functions": [
+    { "source": "notify", "codebase": "notify", "ignore": ["node_modules", ".git", "*.log"] }
+  ],
+  "firestore": { "rules": "firestore.rules" },
+  "emulators": { "firestore": { "port": 8085 }, "functions": { "port": 5005 }, "ui": { "enabled": false } }
+}
