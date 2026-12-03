@@ -111,9 +111,33 @@ const noHScroll = page => page.evaluate(() => document.documentElement.scrollWid
   await page.click('#isave');
   await page.waitForTimeout(50);
   ok('回報問題後顯示「有問題：放錯商品：放成白色」', (await page.locator('.banner.cancel').textContent()).includes('放錯商品：放成白色'));
+  // 處理問題三選一（v2026-12-03-5）：保留／例外放行一定要寫說明
   await page.click('#solve');
+  await page.locator('[data-oc="hold"]').click();
+  await page.click('#ssave');
   await page.waitForTimeout(50);
-  ok('問題已解決', (await page.locator('#issue').count()) === 1);
+  ok('保留沒寫說明不能存', await page.locator('#modal').isVisible());
+  await page.fill('#snote', '訂單取消，包裹不拆');
+  await page.click('#ssave');
+  await page.waitForTimeout(50);
+  ok('保留不出貨 banner', (await page.locator('.banner.hold').count()) === 1);
+  page.once('dialog', d => d.accept());
+  await page.click('#reship');
+  await page.waitForTimeout(50);
+  ok('改成照常出貨後回到核對完成', (await page.getByText('核對完成，可以包裝').count()) === 1 && (await page.locator('#issue').count()) === 1);
+  await page.click('#issue');
+  await page.click('#isave');
+  await page.waitForTimeout(50);
+  await page.click('#solve');
+  await page.locator('[data-oc="pass"]').click();
+  await page.fill('#snote', '客戶同意先寄');
+  await page.click('#ssave');
+  await page.waitForTimeout(50);
+  ok('例外放行 banner', (await page.getByText('例外放行，可以包裝').count()) === 1);
+  page.once('dialog', d => d.accept());
+  await page.click('#reship');
+  await page.waitForTimeout(50);
+  ok('問題已處理', (await page.locator('#issue').count()) === 1);
   // 找籃子
   await page.locator('#findBtn').click();
   await page.fill('#fq', '測試40');
