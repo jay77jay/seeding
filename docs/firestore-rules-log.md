@@ -2,7 +2,7 @@
 
 Hub 所有系統共用同一份規則。改規則前，先在 Firebase 模擬器跑 `tests/rules.test.mjs`；發布後若有異常，到 Firebase 後台 Firestore → 規則 → 左側版本紀錄還原。
 
-## 2026-12-03 手機推播：push_subs、push_outbox、push_rate（尚未發布）
+## 2026-12-03 手機推播：push_subs、push_outbox、push_rate
 
 - **為什麼**：同仁不知道有新的播種任務（Discord 訊息被洗掉）。改成 order-batcher 發布時推播到手機，設計見 `README.md`「手機推播」。
 - **改了什麼**
@@ -11,7 +11,9 @@ Hub 所有系統共用同一份規則。改規則前，先在 Firebase 模擬器
   - `push_outbox/{id}`：員工只能新增、`by` 一定是自己、欄位與長度限定；只能讀自己發的（看結果），不能改、刪
   - `push_rate`：前端完全不能讀寫（只有 Cloud Function 用 Admin SDK）
 - **測試**：模擬器 106 項全過（新增推播 27 項，原有 79 項不變）。
-- **發布**：待 Jay 同意後 `firebase deploy --only firestore:rules`；發布前先確認線上版＝repo 12/2 版（沒有別人改過），還原點就是那一版。
+- **發布**：2026-12-03 Claude 用 `firebase deploy --only firestore:rules`（Jay 同意）。發布前用規則 API 比對線上版＝repo 12/2 版（ruleset b70568aa…，2026-12-02 11:13），沒有別人改過；**還原點就是那一版**。
+- **同時部署**：`firebase deploy --only functions:notify` → `notify:pushOutbox`（asia-east1，Node 22）。Melvin 的 onNewBooking、receiveNotification、sendDiscordNotify（預設 codebase）沒動。部署時 CLI 自動啟用了 firebaseextensions API（免費）。
+- **發布後確認**：用 REST 寫一筆 topic=test、發送者是不存在帳號的 push_outbox → 約 2 秒回 `sent`（0 台），測試資料已刪。新觸發器剛建好的前 1～2 分鐘寫入的不會觸發。
 
 ## 2026-12-02 心茶 B2B 工作程式可以讀寫禮盒工具
 
