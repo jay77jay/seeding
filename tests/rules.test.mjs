@@ -163,6 +163,36 @@ await t('匿名 報到', true, setDoc(doc(anon, 'seeding_guests/anon1'), {taskId
 await t('臨時 讀任務 t1', true, getDoc(doc(anon, 'seeding_tasks/t1')));
 await t('臨時 記錄播種', true, updateDoc(doc(anon, 'seeding_tasks/t1/rounds/001'), {'placed.9_0': {by: 'guest', at: 1}}));
 
+// ── 包材紀錄（2026-12-09）：員工填、登記人（名單或超級管理員）登記後鎖定、不能刪；名單只有超級管理員能改
+const reg = g('rg1', 'reg@x.com');
+await env.withSecurityRulesDisabled(async c => {
+  const db = c.firestore();
+  await setDoc(doc(db, 'hub_settings/users'), {'reg@x.com': {name: 'Reg', warehouses: ['汐止倉']}}, {merge: true});
+  await setDoc(doc(db, 'hub_access_requests/v@x.com'), {email: 'v@x.com', name: 'V', status: 'guest', systems: ['seeding'], at: 1});   // 前面撤銷過，這裡恢復成可看播種的訪客
+});
+const PK = {taskId: 'pt1', taskName: 'T', wh: '汐止倉', status: 'open', entries: {e1: {ship: '超商', items: {boxM: 3}, by: 'a@x.com', at: 1}}};
+await t('員工 建包材紀錄', true, setDoc(doc(staff, 'pack_records/pt1'), PK));
+await t('員工 建包材紀錄（taskId 對不上）', false, setDoc(doc(staff, 'pack_records/pt2'), {...PK, taskId: 'zz'}));
+await t('員工 建包材紀錄直接設已登記', false, setDoc(doc(staff, 'pack_records/pt3'), {...PK, taskId: 'pt3', status: 'registered'}));
+await t('員工 加一筆', true, setDoc(doc(staff, 'pack_records/pt1'), {taskId: 'pt1', status: 'open', entries: {e2: {ship: '宅配', items: {boxL: 1}}}}, {mergeFields: ['taskId', 'status', 'entries.e2']}));
+await t('員工 自己標成已登記', false, updateDoc(doc(staff, 'pack_records/pt1'), {status: 'registered'}));
+await t('員工 改登記人名單', false, setDoc(doc(staff, 'pack_settings/config'), {registrars: ['a@x.com']}));
+await t('員工 讀登記人名單（還沒建）', true, getDoc(doc(staff, 'pack_settings/config')));
+await t('名單外的人 登記', false, updateDoc(doc(reg, 'pack_records/pt1'), {status: 'registered'}));
+await t('超級管理員 設登記人名單', true, setDoc(doc(boss, 'pack_settings/config'), {registrars: ['reg@x.com']}));
+await t('登記人 標成已登記', true, updateDoc(doc(reg, 'pack_records/pt1'), {status: 'registered', registeredBy: 'reg@x.com'}));
+await t('員工 改已登記的紀錄', false, setDoc(doc(staff, 'pack_records/pt1'), {taskId: 'pt1', status: 'open', entries: {e3: {ship: '超商', items: {boxS: 1}}}}, {mergeFields: ['taskId', 'status', 'entries.e3']}));
+await t('員工 刪已登記紀錄的一筆', false, updateDoc(doc(staff, 'pack_records/pt1'), {'entries.e1': null, status: 'open', taskId: 'pt1'}));
+await t('登記人 退回修改', true, updateDoc(doc(reg, 'pack_records/pt1'), {status: 'open'}));
+await t('員工 退回後可以再改', true, updateDoc(doc(staff, 'pack_records/pt1'), {'entries.e1.items.boxM': 4, status: 'open', taskId: 'pt1'}));
+await t('員工 刪整份包材紀錄', false, deleteDoc(doc(staff, 'pack_records/pt1')));
+await t('超級管理員 刪整份包材紀錄', false, deleteDoc(doc(boss, 'pack_records/pt1')));
+await t('訪客（可看播種）讀包材紀錄', true, getDoc(doc(visitor, 'pack_records/pt1')));
+await t('訪客 寫包材紀錄', false, setDoc(doc(visitor, 'pack_records/pt9'), {...PK, taskId: 'pt9'}));
+await t('陌生人 讀包材紀錄', false, getDoc(doc(stranger, 'pack_records/pt1')));
+await t('臨時人員 讀包材紀錄', false, getDoc(doc(anon, 'pack_records/pt1')));
+await t('員工 列出待登記', true, getDocs(query(collection(staff, 'pack_records'), where('status', '==', 'open'))));
+
 console.log(`\n${pass} 通過，${fail} 失敗`);
 await env.cleanup();
 process.exit(fail ? 1 : 0);

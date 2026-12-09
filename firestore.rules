@@ -67,7 +67,7 @@ service cloud.firestore {
     // ===== 預設：Hub 名單內的員工才能讀寫 =====
     // 規則是「任一條允許就允許」，所以下面三個 Hub 集合要從預設排除，才能各自鎖住
     match /{coll}/{document=**} {
-      allow read, write: if isMember() && !(coll in ['hub_settings', 'hub_user_prefs', 'hub_access_requests', 'push_subs', 'push_outbox', 'push_rate']);
+      allow read, write: if isMember() && !(coll in ['hub_settings', 'hub_user_prefs', 'hub_access_requests', 'push_subs', 'push_outbox', 'push_rate', 'pack_records', 'pack_settings']);
     }
 
     // ===== 手機推播（2026-12-03，seeding/notify 的 Cloud Function 負責發送）=====
@@ -136,6 +136,28 @@ service cloud.firestore {
     }
     match /xintea_giftbox_snaps/{document=**} {
       allow read, write: if isXinteaWorker();
+    }
+
+    // ===== 播種包材紀錄（2026-12-09，seeding.html「📦 包材紀錄」）=====
+    // pack_records/{taskId}：每個任務一份，同仁整批填包材用量；任務刪除後保留（之後累積規則用），所以不能刪
+    // 登記人（pack_settings/config.registrars 或 Hub 超級管理員）把狀態改成 registered（已登記 ERP）後，一般員工就不能再改
+    function packSettings() {
+      return /databases/$(database)/documents/pack_settings/config;
+    }
+    function isPackRegistrar() {
+      return isHubAdmin() || (isMember() && exists(packSettings())
+        && get(packSettings()).data.get('registrars', []).hasAny(myEmails()));
+    }
+    match /pack_records/{taskId} {
+      allow read: if isMember() || visitorCan('seeding');
+      allow create: if isMember() && request.resource.data.status == 'open' && request.resource.data.taskId == taskId;
+      allow update: if isPackRegistrar()
+        || (isMember() && resource.data.status == 'open' && request.resource.data.status == 'open' && request.resource.data.taskId == taskId);
+    }
+    // 登記人名單：員工能讀（判斷要不要顯示按鈕），只有 Hub 超級管理員能改
+    match /pack_settings/{doc} {
+      allow read: if isMember();
+      allow write: if isHubAdmin();
     }
 
     // ===== 訪客能看的系統（只能讀，不能寫）=====

@@ -211,8 +211,11 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      任務 statsAt／statsBy／statsByName：最後一次從「⋯」下載人員統計的時間和人（v2026-12-03-6）；有的話刪除提示改成「已下載過，直接刪除」
    手機推播（v2026-12-03-4）：push_subs/{endpoint 雜湊} 這支手機要收哪幾個倉（topics: seeding:汐止倉）；order-batcher 發布任務寫 push_outbox，
      Cloud Function（本 repo notify/，codebase notify）發送。sw.js 收推播、點通知開任務清單；manifest.webmanifest 讓 iPhone 能加入主畫面（iPhone 一定要從主畫面開才有推播）。
+   包材紀錄（v2026-12-09-1）：pack_records/{taskId}（不跟任務一起刪）：taskId、taskName、project、wh、status（open｜registered）、expected{超商,蝦皮,宅配}（應填單數）、
+     entries{ 亂碼id: {ship（超商｜蝦皮｜宅配）,items{包材代碼:數量},by,byName,at,editedBy?,editedAt?} }、registeredBy/ByName/At。
+     任務 pack＝{n（外包裝數）,short（還差幾單）,reg（已登記）,at} 給清單顯示「包材未填」。pack_settings/config.registrars[]：登記人名單（只有 Hub 超級管理員能改）
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-08-1';
+const SEED_VERSION = '2026-12-09-1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -231,7 +234,7 @@ const api = DEMO ? demoApi() : fireApi();
 const ALL_WH = ['松江倉','承德倉','信義倉','東門倉','汐止倉','南京倉','中和倉'];   // 訪客可以看任何倉（規則允許讀全部播種任務）
 /* v2026-11-30-11 訪客（me.viewer）只能看：所有寫入一律擋下（規則也會擋，這裡先擋免得畫面先變了又跳回） */
 const VIEWER_MSG = '訪客只能看，不能修改';
-['join', 'updateRound', 'updateTask', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setSettings', 'addLog', 'deleteTask', 'savePushSub', 'sendPush'].forEach(k => {
+['join', 'updateRound', 'updateTask', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setSettings', 'addLog', 'deleteTask', 'savePushSub', 'sendPush', 'savePackEntry', 'deletePackEntry', 'setPackStatus', 'setPackSettings'].forEach(k => {
   const f = api[k]; if(f) api[k] = (...a) => me && me.viewer ? Promise.reject(new Error(VIEWER_MSG)) : f(...a);
 });
 
@@ -351,6 +354,16 @@ function fireApi(){
     deletePushSub(id){ return db.collection('push_subs').doc(id).delete(); },
     async sendPush(x){ const r = await db.collection('push_outbox').add({...x, by: me.email, byName: me.name, app: 'seeding', at: Date.now()}); return r.id; },
     async getOutbox(id){ const d = await db.collection('push_outbox').doc(id).get({source: 'server'}); return d.exists ? d.data() : null; },
+    // ---- 包材紀錄（v2026-12-09-1）
+    watchPack(id, cb){ return db.collection('pack_records').doc(id).onSnapshot(d => cb(d.exists ? d.data() : null), e => { cb(null); toast('讀取包材紀錄失敗：' + e.message, 5000); }); },
+    async getPack(id){ const d = await db.collection('pack_records').doc(id).get(); return d.exists ? d.data() : null; },
+    // 一筆一個欄位（entries.<id>），兩個人同時存不會互相蓋掉；mergeFields 讓這一筆整個換新（刪掉的包材不會殘留）
+    savePackEntry(id, meta, eid, entry){ return db.collection('pack_records').doc(id).set({...meta, status: 'open', entries: {[eid]: entry}}, {mergeFields: [...Object.keys(meta), 'status', 'entries.' + eid]}); },
+    deletePackEntry(id, eid){ return db.collection('pack_records').doc(id).update({['entries.' + eid]: FV.delete(), status: 'open', taskId: id, updatedAt: Date.now()}); },
+    setPackStatus(id, patch){ return db.collection('pack_records').doc(id).update(patch); },
+    watchPackOpen(cb){ return db.collection('pack_records').where('status', '==', 'open').onSnapshot(qs => cb(qs.docs.map(d => d.data())), e => toast('讀取包材待登記失敗：' + e.message, 5000)); },
+    async getPackSettings(){ const d = await db.collection('pack_settings').doc('config').get(); return d.exists ? d.data() : {}; },
+    setPackSettings(patch){ return db.collection('pack_settings').doc('config').set(patch, {merge: true}); },
   };
 }
 
@@ -399,6 +412,10 @@ function demoApi(){
   const extra = [];
   const newTask = (wh = '汐止倉') => { extra.push({...task, id: 'demo' + (extra.length + 2), name: '新任務 ' + (extra.length + 2), wh, createdBy: 'boss@test', createdByName: '主管', assignees: [], members: [], createdAt: Date.now()}); emit(); };
   const outbox = {}; window.__demoOutbox = outbox;
+  // 包材示範：一個已經刪除的舊任務還沒登記（測試「包材待登記」清單）
+  const packs = {old1: {taskId: 'old1', taskName: '暮雨 1205', project: '暮雨', wh: '汐止倉', status: 'open', expected: {超商: 20, 蝦皮: 0, 宅配: 8}, updatedAt: Date.now() - 864e5 * 3,
+    entries: {e1: {ship: '超商', items: {boxM: 15, boxL: 5, bub: 6}, by: 'x@test', byName: '臨時工', at: Date.now() - 864e5 * 3}, e2: {ship: '宅配', items: {boxXL: 6, boxSA: 2, bubCol: 3}, by: 'x@test', byName: '臨時工', at: Date.now() - 864e5 * 3}}}};
+  let packSettings = {registrars: []};
   window.__demo = {task, rounds, emit, setPref, locDocs, newTask};   // __demo.setPref('me@test', '東門倉') 模擬在 Hub 換倉
   return {
     onAuth(cb){ authCb = cb; setTimeout(() => cb(joinDemo ? guestUser : {email:'me@test', displayName:'測試員'}), 0); },
@@ -408,7 +425,7 @@ function demoApi(){
     watchTask(id, cb){ const f = () => { const [t, rs] = pick(id); cb(t.deleted ? null : {...t}, rs.map(r => JSON.parse(JSON.stringify(r)))); }; subs.add(f); f(); return () => subs.delete(f); },
     async join(){},
     async updateRound(tid, rid, patch){ const r = pick(tid)[1].find(x => x.id === rid); for(const [k, v] of Object.entries(patch)) setPath(r, k, v); emit(); },
-    async updateTask(tid, patch){ Object.assign(pick(tid)[0], patch); emit(); },
+    async updateTask(tid, patch){ if(!['demo', 'demobig'].includes(tid)) throw new Error('not-found'); const t = pick(tid)[0]; Object.entries(patch).forEach(([k, v]) => setPath(t, k, v)); emit(); },
     async addLog(){},
     async getRounds(tid){ return pick(tid)[1].map(r => JSON.parse(JSON.stringify(r))); },
     async deleteTask(tid){ pick(tid)[0].deleted = true; emit(); },
@@ -442,11 +459,20 @@ function demoApi(){
       return id;
     },
     async getOutbox(id){ return outbox[id] || null; },
+    // 包材紀錄示範（只存在記憶體）
+    watchPack(id, cb){ const f = () => cb(packs[id] ? JSON.parse(JSON.stringify(packs[id])) : null); subs.add(f); f(); return () => subs.delete(f); },
+    async getPack(id){ return packs[id] ? JSON.parse(JSON.stringify(packs[id])) : null; },
+    async savePackEntry(id, meta, eid, entry){ const d = packs[id] = packs[id] || {entries: {}}; Object.assign(d, meta, {status: 'open'}); d.entries[eid] = JSON.parse(JSON.stringify(entry)); emit(); },
+    async deletePackEntry(id, eid){ delete packs[id].entries[eid]; packs[id].status = 'open'; emit(); },
+    async setPackStatus(id, patch){ Object.entries(patch).forEach(([k, v]) => { if(v === null) delete packs[id][k]; else packs[id][k] = v; }); emit(); },
+    watchPackOpen(cb){ const f = () => cb(Object.values(packs).filter(d => d.status === 'open').map(d => JSON.parse(JSON.stringify(d)))); subs.add(f); f(); return () => subs.delete(f); },
+    async getPackSettings(){ return {...packSettings}; },
+    async setPackSettings(patch){ packSettings = {...packSettings, ...patch}; },
   };
 }
 
 /* ================= 狀態與工具 ================= */
-const S = {alerted: new Set(), tasksSince: 0, batches: [], bid: null, bq: '', ttab: {}, loc: {wh: null, unsub: null, base: new Map(), fix: new Map(), groups: []}, locFixAll: null, listTab: (() => { try{ return localStorage.getItem('seedListTab') || 'daily'; }catch(e){ return 'daily'; } })(), q:'', view:'login', taskId:null, task:null, rounds:[], rid:null, mode:'pick', itemKey:null, slot:null, showClosed:false, unsub:null, unsubTasks:null, tasks:[], warned:{}};
+const S = {pack: null, packId: null, packFrom: '', unsubPack: null, unsubPacks: null, packs: [], pf: null, alerted: new Set(), tasksSince: 0, batches: [], bid: null, bq: '', ttab: {}, loc: {wh: null, unsub: null, base: new Map(), fix: new Map(), groups: []}, locFixAll: null, listTab: (() => { try{ return localStorage.getItem('seedListTab') || 'daily'; }catch(e){ return 'daily'; } })(), q:'', view:'login', taskId:null, task:null, rounds:[], rid:null, mode:'pick', itemKey:null, slot:null, showClosed:false, unsub:null, unsubTasks:null, tasks:[], warned:{}};
 const round = () => S.rounds.find(r => r.id === S.rid);
 const faceOf = slot => slot <= PER_FACE ? 'A' : 'B';
 const pkey = (slot, k) => `${slot}_${k}`;
@@ -635,12 +661,14 @@ const taskShips = (t, rs) => (t.ships && t.ships.length ? t.ships : [...new Set(
 /* ================= 畫面 ================= */
 function setHeader(title, back){
   const g = me && me.guest;
-  $('#title').textContent = title; $('#backBtn').hidden = !back || (g && S.view === 'task'); $('#flagBtn').hidden = g || (me && me.viewer) || !S.taskId || S.view === 'login' || S.view === 'tasks';
+  $('#title').textContent = title; $('#backBtn').hidden = !back || (g && S.view === 'task'); $('#flagBtn').hidden = g || (me && me.viewer) || !S.taskId || ['login', 'tasks', 'pack', 'packs'].includes(S.view);
 }
 $('#backBtn').onclick = () => {
   if(S.view === 'item' || S.view === 'slot' || S.view === 'check'){ S.view = 'round'; S.itemKey = null; S.slot = null; }
   else if(S.view === 'round'){ S.view = 'task'; S.rid = null; }
   else if(S.view === 'batch'){ S.view = 'task'; S.bid = null; S.bq = ''; }
+  else if(S.view === 'pack'){ if(S.packFrom === 'packs'){ openPacks(); return; } S.view = 'task'; S.pf = null; }
+  else if(S.view === 'packs'){ openTasks(); return; }
   else if(S.view === 'task' || S.view === 'locs'){ openTasks(); return; }
   render(); window.scrollTo(0, 0);
 };
@@ -657,8 +685,11 @@ function render(){
   if(S.view === 'login') return;
   if(S.view === 'tasks') return renderTasks(app);
   if(S.view === 'locs') return renderLocs(app);
+  if(S.view === 'packs') return renderPacks(app);
+  if(S.view === 'pack' && S.packFrom === 'packs') return renderPack(app);
   if(!S.task){ app.innerHTML = '<div class="card muted">讀取中…</div>'; return; }
   if(S.view === 'task') return renderTask(app);
+  if(S.view === 'pack') return renderPack(app);
   if(S.view === 'batch'){ const b = batch(); if(!b){ S.view = 'task'; return renderTask(app); } return renderBatch(app, b); }
   const r = round(); if(!r){ S.view = 'task'; return renderTask(app); }
   if(S.view === 'round') return renderRound(app, r);
@@ -676,6 +707,7 @@ function renderLogin(msg = ''){
 
 function openTasks(){
   if(S.unsub){ S.unsub(); S.unsub = null; }
+  stopPack(); if(S.unsubPacks){ S.unsubPacks(); S.unsubPacks = null; }
   S.view = 'tasks'; S.taskId = null; S.task = null; S.rounds = []; S.batches = []; S.rid = null; S.bid = null;
   if(S.pendingWh && me.warehouses.includes(S.pendingWh) && S.pendingWh !== me.wh) setWh(S.pendingWh, false);
   S.pendingWh = null;
@@ -704,6 +736,7 @@ function askCleanup(){
   const m = $('#modal'), sh = $('#sheet'); m.hidden = false;
   sh.innerHTML = `<b style="font-size:18px">任務即將自動刪除</b>
     <p>「${esc(t.name)}」${fmtDay(t.doneDay)} 已全部檢查完成並自動結束，現在要刪除（連同撿貨／播種／檢查紀錄）。</p>
+    ${packDelNote(t) ? `<div class="banner note" style="font-size:15px;margin:0 0 8px">${esc(packDelNote(t).trim())}</div>` : ''}
     ${t.statsAt ? `<div class="banner ok" style="font-size:15px">人員統計已由 ${esc(statsText(t))}，可以直接刪除。</div>` : '<p class="muted">刪除前要先下載人員統計 Excel 嗎？刪除後就無法再下載。</p>'}
     <div class="list" style="margin-top:10px">
       ${t.statsAt ? `<button class="btn" id="cDel">直接刪除（已下載過）</button>
@@ -738,6 +771,7 @@ function renderTasks(app){
       <div style="font-size:17px">📍 <b>${me.wh ? esc(me.wh) : '未選倉庫'}</b>${me.warehouses.length > 1 ? ' <button class="btn ghost small" id="swWh" style="display:inline-block;width:auto;padding:2px 10px;font-size:13px">切換</button>' : ''}</div></div>
       <button class="btn ghost small" id="logout" style="flex:none">登出</button></div>
     ${pushBell()}
+    ${me.packReg ? `<button class="btn ghost" id="packsBtn" style="margin-bottom:10px">📋 包材待登記</button>` : ''}
     ${me.locMgr && me.wh ? `<button class="btn ghost" id="locMgr" style="margin-bottom:10px">📦 ${esc(me.wh)}商品位置管理${S.loc.wh === me.wh && S.loc.fix.size ? `（${S.loc.fix.size} 筆待修正）` : ''}</button>` : ''}
     ${nBig ? `<div class="seg"><button data-lt="daily" class="${tab === 'daily' ? 'on' : ''}">日常出貨（${open.length - nBig}）</button><button data-lt="big" class="${tab === 'big' ? 'on' : ''}">大型專案（${nBig}）</button></div>` : ''}
     <div class="list">${list.map(t => { const asg = (t.assignees || []).includes(me.email), ships = taskShips(t, []);
@@ -746,7 +780,7 @@ function renderTasks(app){
         <div class="main"><div class="t">${esc(t.name)}</div>
         <div class="s">${t.wh ? esc(t.wh) + '・' : ''}${ships.length ? esc(ships.join('、')) + '・' : ''}${t.rounds || !t.batches ? `${t.rounds || 0} 波・${t.orders || 0} 單` : ''}${t.batches ? `${t.rounds ? '・' : ''}批次 ${t.batches} 批 ${t.batchOrders || 0} 單` : ''}</div>
         <div class="s">${fmtTime(t.createdAt || 0)} 由 ${esc(t.createdByName || t.createdBy)} 發布</div>
-        ${asg ? '<div class="s"><span class="pill pri">指派給你</span></div>' : ''}</div>
+        ${asg || packBadge(t) ? `<div class="s">${asg ? '<span class="pill pri">指派給你</span> ' : ''}${packBadge(t)}</div>` : ''}</div>
         <span class="pill ${t.status === 'closed' ? '' : t.doneDay ? 'ok' : 'pri'}">${t.status === 'closed' ? (t.doneDay ? '已完成・已結束' : '已結束') : t.doneDay ? '✓ 已完成' : '進行中'}</span></div>`; }).join('')
       || `<div class="card muted">目前沒有進行中的播種任務。${me.wh ? `${esc(me.wh)}的任務都會出現在這裡，點進去就能加入；` : ''}任務由整單系統（order-batcher）發布。</div>`}</div>
     <p style="text-align:center"><label class="muted"><input type="checkbox" id="showClosed" ${S.showClosed ? 'checked' : ''}> 顯示已結束的任務${nClosed ? `（${nClosed}）` : ''}</label></p>`;
@@ -755,6 +789,7 @@ function renderTasks(app){
   $('#logout').onclick = () => api.logout();
   const sw = $('#swWh'); if(sw) sw.onclick = () => chooseWh(openTasks);
   const lm = $('#locMgr'); if(lm) lm.onclick = () => openLocs();
+  const pk = $('#packsBtn'); if(pk) pk.onclick = () => openPacks();
   const pb = $('#pushBell'); if(pb) pb.onclick = pushDialog;
   app.querySelectorAll('[data-lt]').forEach(b => b.onclick = () => { S.listTab = b.dataset.lt; try{ localStorage.setItem('seedListTab', S.listTab); }catch(e){} render(); });
 }
@@ -809,6 +844,7 @@ function openTask(id){
   S.taskId = id; S.task = null; S.rounds = []; S.batches = []; S.view = 'task';
   const u = new URL(location.href); u.searchParams.set('task', id); history.replaceState(null, '', u);
   if(S.unsub) S.unsub();
+  stopPack(); if(!me.guest) watchPackOf(id);   // 臨時人員不填包材（規則也讀不到）
   let joined = false;
   render();   // 先顯示「讀取中」；示範模式的監聽會同步回呼，放後面會蓋掉「別的倉」提示
   S.unsub = api.watchTask(id, (t, rs) => {
@@ -818,6 +854,7 @@ function openTask(id){
     // 點進來（從清單或網址）就自動加入成員，之後任務會出現在他的清單
     if(!me.guest && !me.viewer && !joined && !(t.members || []).includes(me.email)){ joined = true; api.join(id).catch(() => {}); }
     if(!me.guest && !me.viewer) syncDone(t, S.rounds, S.batches);
+    if(S.packLoaded && S.packId === id) packSyncTask(S.pack);
     render();
   });
 }
@@ -846,6 +883,7 @@ function renderTask(app){
   const focusQ = document.activeElement && document.activeElement.id === 'tq';   // 資料更新會重畫，打字中的搜尋框要保留游標
   app.innerHTML = `
     ${allDone && t.status !== 'closed' ? '<div class="banner ok">這個任務全部檢查完成 🎉 明天會自動結束並從清單隱藏；刪除前會詢問發布者是否下載人員統計。</div>' : ''}
+    ${allDone && !me.guest && !me.viewer && packNeedsFill(S.pack) && !packRemindOff(t.id) ? `<div class="banner note" id="packRemind" style="margin:0 0 10px;position:relative;padding-right:40px">📦 記得填包材紀錄（${esc(packShortText(S.pack, packExpected(S.rounds, S.batches)))}）<button class="findmini" id="packRemindX" aria-label="關閉" style="width:32px;height:32px;font-size:15px;top:6px;right:6px">✕</button></div>` : ''}
     ${hasB && S.rounds.length ? `<div class="seg"><button data-tt="loose" class="${tab === 'loose' ? 'on' : ''}">散單（${S.rounds.length} 波）</button><button data-tt="batch" class="${tab === 'batch' ? 'on' : ''}">批次（${S.batches.length} 批）${bBad ? ' ⚠️' : ''}</button></div>` : ''}
     <div class="card"><div class="row" style="align-items:flex-start"><div><div class="muted">${[t.project, t.wh, ships.join('、')].filter(Boolean).map(esc).join('・')}</div>
         <div style="font-size:17px">${tab === 'batch'
@@ -859,12 +897,15 @@ function renderTask(app){
            <div class="muted">${fmtN(bNd)} / ${fmtN(bN)} 單・批次照單序直接包，不進播種籃；點進去看單序清單，按「開始」「完成」。</div>`
         : `<div class="stages">${[['撿貨', pkn, pkt], ['播種', put, tot], ['檢查', ck, ckt]].map(([l, a, b]) =>
         `<span>${l}</span><div class="bar"><i style="width:${b ? a / b * 100 : 0}%${l === '檢查' ? ';background:var(--steel)' : ''}"></i></div><span class="n">${b ? Math.round(a / b * 100) : 0}%</span>`).join('')}</div>`}</div>
+    ${me.guest ? '' : packTaskBtn()}
     ${tab === 'batch' ? batchOverview() : big ? bigOverview(t) : `<div class="list">${S.rounds.map(waveCard).join('')}</div>`}`;
   if(tab !== 'batch' && big) bindBig(app, focusQ);
   app.querySelectorAll('[data-r]').forEach(el => el.onclick = () => openRound(el.dataset.r));
   app.querySelectorAll('[data-b]').forEach(el => el.onclick = () => openBatch(el.dataset.b));
   app.querySelectorAll('[data-tt]').forEach(el => el.onclick = () => { S.ttab[t.id] = el.dataset.tt; render(); window.scrollTo(0, 0); });
   if(!me.guest) $('#taskMore').onclick = () => taskMenu(t);
+  const pb = $('#packBtn'); if(pb) pb.onclick = () => openPackOfTask();
+  const px = $('#packRemindX'); if(px) px.onclick = e => { e.stopPropagation(); try{ localStorage.setItem('seedPackRemind_' + t.id, '1'); }catch(err){} render(); };
 }
 /* ================= 批次（v2026-12-03-2）=================
    order-batcher v1.52 起，批次區的每一批（A1、A2…）也發布到任務裡（rounds 子集合 kind:'batch'）。
@@ -1101,7 +1142,7 @@ function taskMenu(t){
   };
   const dt = $('#delTask'); if(dt) dt.onclick = async () => {
     const done = S.rounds.reduce((a, r) => a + Object.keys(r.placed || {}).length + Object.keys(r.checked || {}).length, 0);
-    if(!confirm(`確定刪除「${t.name}」？\n\n${S.rounds.length} 波、${t.orders || 0} 單${done ? `，已經有 ${done} 筆播種／檢查紀錄` : ''}。\n刪除後無法復原。`)) return;
+    if(!confirm(`確定刪除「${t.name}」？\n\n${S.rounds.length} 波、${t.orders || 0} 單${done ? `，已經有 ${done} 筆播種／檢查紀錄` : ''}。\n刪除後無法復原。${packDelNote(t)}`)) return;
     dt.disabled = true; dt.textContent = '刪除中…';
     const id = t.id;
     try{
@@ -1725,6 +1766,8 @@ async function downloadStaffStats(t, all, mark = true){
   if(hasCp) add(cpsheet, '批次斷點', [6, 8, 8, 6, 10, 26, 17, 30]);
   add(baskets, '籃子明細', [5, 8, 6, 18, 6, 18, 10, 8, 14, 14, 17, 24, 10, 50]);
   add(picks, '撿貨明細', [5, 8, 30, 18, 12, 17]);
+  const pd = S.pack && S.pack.taskId === t.id ? S.pack : await api.getPack(t.id).catch(() => null);
+  if(pd && Object.keys(pd.entries || {}).length) add(packSheet(pd), '包材', [8, 30, 10, 12, 17, 30]);
   XLSX.writeFile(wb, `${String(t.name || '播種任務').replace(/[\\/:*?"<>|]/g, '-')}_人員統計_${todayTW()}.xlsx`);
   toast('已下載人員統計');
   if(mark && !me.guest && !me.viewer){
@@ -1734,6 +1777,243 @@ async function downloadStaffStats(t, all, mark = true){
   }
 }
 const statsText = t => t.statsAt ? `${t.statsByName || t.statsBy || ''} ${fmtTime(t.statsAt)} 下載過` : '';
+
+/* ================= 包材紀錄（v2026-12-09-1）=================
+   同仁整批結束後填（不用每包一單就記）：先選物流（超商／蝦皮／宅配）→ 選包材＋數量 → 「儲存這筆」，之後隨時再加一筆往上疊。
+   物流分類：每單本來就帶 ship（7-11、全家、蝦皮店到店、新竹…），自動算出各物流「應填單數」（取消、保留不出貨的不算）。
+   外包裝一單一個；一單兩箱（拆單、裝不下）就多 1 個，寄件處理也收兩次 → 外包裝比單數多只提示、不擋。
+   寄件處理只有超商／蝦皮：破壞袋、S、M＝小；L、XL＝中；XXL＝大；原箱、自備箱（不收包材費）選的時候就選大小；特規 A／B 比 XXL 大，只有宅配能選。
+   登記：負責登記 ERP 的同仁（pack_settings/config.registrars＋Hub 超級管理員）從任務清單「📋 包材待登記」照換算好的清單登記，按「已登記 ERP」後鎖定。 */
+const PACK_CH = ['超商', '蝦皮', '宅配'];
+const SIZE_TXT = {s: '(小)(<60)', m: '(中)(61-90)', l: '(大)(91-105)'};
+const SIZE_ZH = {s: '小', m: '中', l: '大'};
+// [代碼, 名稱, 群組, 寄件處理大小, 只給哪種物流（home＝宅配、store＝超商蝦皮）, 不收包材費, ERP 名稱]
+const PACK_ITEMS = [
+  ['bag2', '破壞袋(2元)', 'bag', 's'], ['bag4', '破壞袋(4元)', 'bag', 's'], ['bag6', '破壞袋(6元)', 'bag', 's'], ['bag8', '破壞袋(8元)', 'bag', 's'],
+  ['boxS', '紙箱 S', 'box', 's'], ['boxM', '紙箱 M', 'box', 's'], ['boxL', '紙箱 L', 'box', 'm'], ['boxXL', '紙箱 XL', 'box', 'm'], ['boxXXL', '紙箱 XXL', 'box', 'l'],
+  ['boxSA', '特規A', 'box', '', 'home'], ['boxSB', '特規B', 'box', '', 'home'],
+  ['orig', '原箱', 'other', '', 'home', 1], ['own', '廠商自備箱', 'other', '', 'home', 1],
+  ...['s', 'm', 'l'].flatMap(z => [['orig_' + z, `原箱（${SIZE_ZH[z]}）`, 'other', z, 'store', 1]]),
+  ...['s', 'm', 'l'].flatMap(z => [['own_' + z, `自備箱（${SIZE_ZH[z]}）`, 'other', z, 'store', 1]]),
+  ['bub', '一般氣泡紙', 'bub'], ['bubS', '強力氣泡紙', 'bub'], ['bubCol', '氣泡柱', 'bub', '', '', 0, '加工-強力氣泡紙(氣泡柱)'], ['bubOwn', '廠商自備氣泡袋', 'bub', '', '', 1],
+].map(([k, label, g, size, only, free, erp]) => ({k, label, g, size: size || '', only: only || '', free: !!free, erp: erp || '', outer: g !== 'bub'}));
+const PI = Object.fromEntries(PACK_ITEMS.map(x => [x.k, x]));
+const PACK_GROUPS = [['bag', '破壞袋'], ['box', '紙箱'], ['other', '原箱／自備箱'], ['bub', '氣泡']];
+const packOk = (it, ch) => !it.only || (it.only === 'home' ? ch === '宅配' : ch !== '宅配');
+const packLabel = k => (PI[k] || {label: k}).label;
+const packCh = ship => { const s = String(ship || ''); if(/蝦皮/.test(s)) return '蝦皮'; if(/7-?11|7-ELEVEN|統一超商|全家|萊爾富|OK|超商|超取|店到店/i.test(s)) return '超商'; return '宅配'; };
+const packItemsTxt = items => Object.entries(items || {}).filter(([, q]) => q > 0).map(([k, q]) => `${packLabel(k)}×${q}`).join('、');
+// 應填單數：散單扣掉取消、保留不出貨；批次扣掉單一訂單回報「取消」的
+function packExpected(rounds, batches){
+  const e = {超商: 0, 蝦皮: 0, 宅配: 0};
+  rounds.forEach(r => (r.orders || []).forEach(o => { const b = basketCheck(r, o); if(b.cancel || b.hold) return; e[packCh(shipO(r, o))]++; }));
+  batches.forEach(b => { const cx = new Set(Object.entries(b.issues || {}).filter(([k, v]) => k !== 'all' && v && v.type === 'cancel').map(([k]) => String(k)));
+    bList(b).forEach(o => { if(!cx.has(String(o.seq))) e[packCh(o.ship || b.ship || (b.ships || [])[0])]++; }); });
+  return e;
+}
+const packEntries = d => Object.entries((d && d.entries) || {}).map(([id, v]) => ({id, ...v})).sort((a, b) => (a.at || 0) - (b.at || 0));
+function packTotals(d){
+  const T = {}; PACK_CH.forEach(c => T[c] = {items: {}, outer: 0, n: 0});
+  packEntries(d).forEach(e => { const x = T[e.ship] || T['宅配']; x.n++; Object.entries(e.items || {}).forEach(([k, q]) => { q = Number(q) || 0; x.items[k] = (x.items[k] || 0) + q; if((PI[k] || {}).outer) x.outer += q; }); });
+  return T;
+}
+const packExp = d => (S.task && d && S.task.id === d.taskId) || (S.task && !d) ? packExpected(S.rounds, S.batches) : (d && d.expected) || {超商: 0, 蝦皮: 0, 宅配: 0};
+const packShortN = (d, exp) => { const T = packTotals(d); return PACK_CH.reduce((a, c) => a + Math.max(0, (exp[c] || 0) - T[c].outer), 0); };
+const packNeedsFill = d => !(d && d.status === 'registered') && packShortN(d, packExpected(S.rounds, S.batches)) > 0;
+const packShortText = (d, exp) => { const T = packTotals(d), xs = PACK_CH.filter(c => (exp[c] || 0) > T[c].outer).map(c => `${c}差 ${exp[c] - T[c].outer} 單`); return xs.join('、') || '已填完'; };
+const packRemindOff = id => { try{ return localStorage.getItem('seedPackRemind_' + id) === '1'; }catch(e){ return false; } };
+// 任務清單：檢查完成的任務還沒填包材／還差幾單（存在任務 pack 欄位，清單不用另外讀包材紀錄）
+function packBadge(t){
+  const p = t.pack;
+  if(p && p.reg) return '<span class="pill ok">📦 包材已登記</span>';
+  if(!t.doneDay) return '';
+  if(!p || !p.n) return '<span class="pill warn">📦 包材未填</span>';
+  return p.short > 0 ? `<span class="pill warn">📦 包材差 ${p.short} 單</span>` : '<span class="pill">📦 包材待登記</span>';
+}
+const packDelNote = t => t.pack && t.pack.reg ? '' : `\n（包材紀錄${t.pack && t.pack.n ? '還沒登記 ERP' : '還沒填'}；包材紀錄另外保存，不會跟著任務刪除）`;
+// 寫回任務的摘要
+function packSyncTask(d){
+  if(!S.task || me.viewer || me.guest || !d || d.taskId !== S.task.id) return;
+  const T = packTotals(d), n = PACK_CH.reduce((a, c) => a + T[c].outer, 0), short = packShortN(d, packExpected(S.rounds, S.batches)), reg = d.status === 'registered';
+  const p = S.task.pack || {};
+  if(p.n === n && p.short === short && !!p.reg === reg) return;
+  api.updateTask(S.task.id, {pack: {n, short, reg, at: Date.now()}}).catch(() => {});
+}
+function stopPack(){ if(S.unsubPack){ S.unsubPack(); S.unsubPack = null; } S.pack = null; S.packId = null; S.pf = null; }
+function watchPackOf(id){
+  S.packId = id; S.pack = null; S.packLoaded = false;
+  S.unsubPack = api.watchPack(id, d => { S.pack = d; S.packLoaded = true; if(S.task && S.task.id === id) packSyncTask(d); if(['task', 'pack', 'packs'].includes(S.view)) render(); });
+}
+function packTaskBtn(){
+  const d = S.pack, exp = packExpected(S.rounds, S.batches), T = packTotals(d), n = PACK_CH.reduce((a, c) => a + T[c].outer, 0);
+  const st = d && d.status === 'registered' ? '<span class="pill ok">已登記 ERP</span>' : !n ? '<span class="pill">未填</span>' : packShortN(d, exp) ? `<span class="pill warn">${esc(packShortText(d, exp))}</span>` : '<span class="pill ok">已填完</span>';
+  return `<button class="item" id="packBtn" style="width:100%;margin-bottom:10px;text-align:left"><div class="main"><div class="t">📦 包材紀錄</div>
+    <div class="s">整批做完再填，可以分好幾次存・外包裝 ${n} 個 / 應 ${PACK_CH.reduce((a, c) => a + exp[c], 0)} 單</div></div>${st}</button>`;
+}
+function openPackOfTask(){ S.view = 'pack'; S.packFrom = 'task'; S.pf = null; render(); window.scrollTo(0, 0); }
+// ---- 包材待登記（登記人）
+function openPacks(){
+  if(S.unsub){ S.unsub(); S.unsub = null; }
+  stopPack(); S.taskId = null; S.task = null; S.rounds = []; S.batches = [];
+  S.view = 'packs';
+  if(!S.unsubPacks) S.unsubPacks = api.watchPackOpen(xs => { S.packs = xs; if(S.view === 'packs') render(); });
+  render(); window.scrollTo(0, 0);
+}
+function renderPacks(app){
+  setHeader('包材待登記', true);
+  const xs = [...S.packs].filter(d => packEntries(d).length).sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
+  app.innerHTML = `<div class="card muted">同仁存過包材、還沒按「已登記 ERP」的任務都在這裡（任務刪掉了也會留著）。點進去照清單登記到 ERP 工序計費，登記完按「已登記 ERP」。</div>
+    <div class="list">${xs.map(d => { const exp = d.expected || {}, T = packTotals(d), n = PACK_CH.reduce((a, c) => a + T[c].outer, 0), en = PACK_CH.reduce((a, c) => a + (exp[c] || 0), 0);
+      return `<div class="item" data-pk="${esc(d.taskId)}"><div class="main"><div class="t">${esc(d.taskName || d.taskId)}</div>
+        <div class="s">${[d.project, d.wh].filter(Boolean).map(esc).join('・')}・最後更新 ${fmtTime(d.updatedAt || 0)}</div>
+        <div class="s">外包裝 ${n} 個 / 應 ${en} 單・${packEntries(d).length} 筆紀錄</div></div>
+        ${packShortN(d, exp) ? `<span class="pill warn">${esc(packShortText(d, exp))}</span>` : '<span class="pill ok">已填完</span>'}</div>`; }).join('') || '<div class="card muted">目前沒有待登記的包材紀錄。</div>'}</div>
+    ${me.admin ? `<div class="card" style="margin-top:14px"><b>登記人名單</b><p class="muted" style="margin:4px 0 8px">可以按「已登記 ERP」的人（Google 帳號，一行一個）。Hub 超級管理員本來就可以。只有超級管理員能改這份名單。</p>
+      <textarea id="regList" rows="4" style="width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px">${esc((me.packRegs || []).join('\n'))}</textarea>
+      <button class="btn sec" id="regSave" style="margin-top:8px">儲存名單</button></div>` : ''}`;
+  app.querySelectorAll('[data-pk]').forEach(el => el.onclick = () => { S.packFrom = 'packs'; S.view = 'pack'; S.pf = null; watchPackOf(el.dataset.pk); render(); window.scrollTo(0, 0); });
+  const rs = $('#regSave'); if(rs) rs.onclick = async () => {
+    const list = [...new Set($('#regList').value.split(/[\s,，、;；]+/).map(x => x.trim().toLowerCase()).filter(Boolean))];
+    const bad = list.filter(x => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+    if(bad.length) return toast('這幾個不是 email：' + bad.join('、'), 5000);
+    rs.disabled = true;
+    try{ await api.setPackSettings({registrars: list, updatedAt: Date.now(), updatedBy: me.email}); me.packRegs = list; toast('已儲存登記人名單'); }catch(e){ toast('儲存失敗：' + e.message, 5000); }
+    rs.disabled = false;
+  };
+}
+// ---- 包材紀錄頁
+const packCanEdit = d => !me.viewer && !me.guest && !(d && d.status === 'registered');
+function renderPack(app){
+  const d = S.pack, fromTask = S.packFrom !== 'packs' && S.task, name = fromTask ? S.task.name : (d && d.taskName) || '';
+  setHeader('包材・' + name, true);
+  if(!fromTask && !S.packLoaded){ app.innerHTML = '<div class="card muted">讀取中…</div>'; return; }
+  // 表單打到一半，別人存了或任務資料更新：只重畫下面，不要把正在選的東西洗掉
+  const lock = packCanEdit(d) ? 'edit' : 'lock';
+  if(!$('#packLower') || app.dataset.pack !== S.packId || app.dataset.lock !== lock){
+    app.dataset.pack = S.packId; app.dataset.lock = lock;
+    app.innerHTML = '<div id="packForm"></div><div id="packLower"></div>';
+    drawPackForm();
+  }
+  drawPackLower();
+}
+// 這次頁面重畫時 app.innerHTML 被換掉，dataset 留著沒關係：#packLower 不在就會重建
+function packFormState(exp){
+  if(!S.pf){ const ch = PACK_CH.find(c => exp[c] > 0) || '宅配'; S.pf = {ch, g: '', pick: '', q: 1, items: {}, edit: null}; }
+  return S.pf;
+}
+function drawPackForm(){
+  const box = $('#packForm'); if(!box) return;
+  const d = S.pack, exp = packExp(d);
+  if(!packCanEdit(d)){
+    box.innerHTML = d && d.status === 'registered' ? `<div class="banner ok">✓ 已登記 ERP（${esc(d.registeredByName || d.registeredBy || '')} ${fmtTime(d.registeredAt || 0)}）。要修改請登記的同仁先按最下面的「退回修改」。</div>`
+      : me.viewer ? '<div class="banner info">👀 訪客只能看，不能填。</div>' : '';
+    return;
+  }
+  const f = packFormState(exp), its = PACK_ITEMS.filter(it => it.g === f.g && packOk(it, f.ch)), pick = PI[f.pick];
+  box.innerHTML = `<div class="card">
+    <div class="row" style="margin-bottom:6px"><b style="font-size:17px">${f.edit ? '✏️ 修改這筆' : '➕ 新增一筆'}</b>${f.edit ? '<button class="btn ghost small" id="pfCancel" style="flex:none">取消修改</button>' : ''}</div>
+    <div class="muted">① 物流</div>
+    <div class="seg" style="margin:4px 0 8px">${PACK_CH.map(c => `<button data-pch="${c}" class="${f.ch === c ? 'on' : ''}">${c}<span style="font-weight:400;font-size:12px">（${exp[c] || 0} 單）</span></button>`).join('')}</div>
+    <div class="muted">② 包材</div>
+    <div class="chips" style="margin:4px 0 6px">${PACK_GROUPS.map(([g, l]) => `<button class="chip ${f.g === g ? 'on' : ''}" data-pg="${g}">${l} ▸</button>`).join('')}</div>
+    ${f.g ? `<div class="chips" style="margin:6px 0;padding:8px;background:var(--soft);border-radius:10px">${its.map(it => `<button class="chip ${f.pick === it.k ? 'on' : ''}" data-pi2="${it.k}">${esc(it.label)}${f.items[it.k] ? ` <b>×${f.items[it.k]}</b>` : ''}</button>`).join('')}</div>
+      ${f.g === 'other' ? `<div class="muted">${f.ch === '宅配' ? '原箱、自備箱不收包材費。' : '原箱、自備箱不收包材費，但超商／蝦皮要收寄件處理，請選大小。'}</div>` : ''}
+      ${f.g === 'box' && f.ch !== '宅配' ? '<div class="muted">特規A、B 比 XXL 大，超商／蝦皮寄不了，只有宅配能選。</div>' : ''}` : ''}
+    ${pick ? `<div class="row" style="margin:8px 0;gap:6px"><b style="flex:1 1 auto">${esc(pick.label)}</b>
+      <button class="btn ghost small" id="pfMinus" style="flex:none;width:44px;font-size:20px">−</button>
+      <input id="pfQ" type="number" inputmode="numeric" min="1" value="${f.q}" style="flex:none;width:70px;padding:8px;font-size:18px;text-align:center;border:1px solid var(--line);border-radius:8px">
+      <button class="btn ghost small" id="pfPlus" style="flex:none;width:44px;font-size:20px">＋</button>
+      <button class="btn small" id="pfAdd" style="flex:none">加入</button></div>` : ''}
+    <div class="muted" style="margin-top:8px">③ 這筆（${esc(f.ch)}）</div>
+    <div class="chips" style="margin:4px 0 10px">${Object.keys(f.items).length ? Object.entries(f.items).map(([k, q]) => `<button class="chip" data-pdel="${k}">${esc(packLabel(k))} ×${q} ✕</button>`).join('') : '<span class="muted">還沒加入包材</span>'}</div>
+    <div class="row"><button class="btn" id="pfSave" ${Object.keys(f.items).length ? '' : 'disabled style="opacity:.5"'}>${f.edit ? '儲存修改' : '儲存這筆'}</button><button class="btn ghost" id="pfClear" style="flex:0 0 90px">清除</button></div>
+  </div>`;
+  const redraw = () => drawPackForm();
+  box.querySelectorAll('[data-pch]').forEach(b => b.onclick = () => {
+    const ch = b.dataset.pch; if(ch === f.ch) return;
+    const drop = Object.keys(f.items).filter(k => !packOk(PI[k], ch));
+    if(drop.length){ toast(`${drop.map(packLabel).join('、')} 不能用在${ch}，已從這筆拿掉`, 4000); drop.forEach(k => delete f.items[k]); }
+    f.ch = ch; if(f.pick && !packOk(PI[f.pick], ch)) f.pick = ''; redraw();
+  });
+  box.querySelectorAll('[data-pg]').forEach(b => b.onclick = () => { f.g = f.g === b.dataset.pg ? '' : b.dataset.pg; f.pick = ''; redraw(); });
+  box.querySelectorAll('[data-pi2]').forEach(b => b.onclick = () => { f.pick = b.dataset.pi2; f.q = 1; redraw(); const q = $('#pfQ'); if(q) q.select(); });
+  box.querySelectorAll('[data-pdel]').forEach(b => b.onclick = () => { delete f.items[b.dataset.pdel]; redraw(); });
+  const qv = () => { const v = Math.floor(Number($('#pfQ').value)); return v > 0 ? Math.min(v, 99999) : 0; };
+  const q = $('#pfQ'); if(q) q.oninput = () => { f.q = q.value; };
+  const mi = $('#pfMinus'); if(mi) mi.onclick = () => { f.q = Math.max(1, qv() - 1); q.value = f.q; };
+  const pl = $('#pfPlus'); if(pl) pl.onclick = () => { f.q = qv() + 1; q.value = f.q; };
+  const ad = $('#pfAdd'); if(ad) ad.onclick = () => { const v = qv(); if(!v) return toast('數量要是 1 以上的整數'); f.items[f.pick] = (f.items[f.pick] || 0) + v; f.pick = ''; f.q = 1; buzz(); redraw(); };
+  const cl = $('#pfCancel'); if(cl) cl.onclick = () => { S.pf = null; redraw(); };
+  $('#pfClear').onclick = () => { if(Object.keys(f.items).length && !confirm('清除這筆還沒儲存的包材？')) return; S.pf = null; redraw(); };
+  $('#pfSave').onclick = async e => {
+    if(!Object.keys(f.items).length) return;
+    if(f.pick && !confirm(`「${packLabel(f.pick)}」還沒按「加入」，確定不加就儲存？`)) return;
+    e.target.disabled = true;
+    const old = f.edit && packEntries(S.pack).find(x => x.id === f.edit);
+    const eid = f.edit || (Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
+    const entry = old ? {ship: f.ch, items: {...f.items}, by: old.by, byName: old.byName, at: old.at, editedBy: me.email, editedByName: me.name, editedAt: Date.now()} : {ship: f.ch, items: {...f.items}, ...stamp()};
+    const meta = {taskId: S.packId, updatedAt: Date.now()};
+    if(S.task && S.task.id === S.packId) Object.assign(meta, {taskName: S.task.name || '', project: S.task.project || '', wh: S.task.wh || '', expected: packExpected(S.rounds, S.batches)});
+    try{ await api.savePackEntry(S.packId, meta, eid, entry); S.pf = null; toast(old ? '已儲存修改' : `已存：${f.ch} ${packItemsTxt(entry.items)}`, 3000); buzz(); drawPackForm(); }
+    catch(err){ toast('儲存失敗：' + err.message, 5000); e.target.disabled = false; }
+  };
+}
+function drawPackLower(){
+  const box = $('#packLower'); if(!box) return;
+  const d = S.pack, exp = packExp(d), T = packTotals(d), es = packEntries(d), can = packCanEdit(d);
+  const chRows = PACK_CH.filter(c => exp[c] || T[c].n).map(c => { const x = T[c], diff = x.outer - (exp[c] || 0);
+    return `<tr><td><b>${c}</b></td><td>${exp[c] || 0} 單</td><td>${x.outer} 個</td><td>${diff < 0 ? `<span class="pill warn">⚠️ 差 ${-diff} 單</span>` : diff > 0 ? `<span class="pill">多 ${diff} 個（拆箱？）</span>` : '<span class="pill ok">✓ 對上</span>'}</td></tr>
+      ${packItemsTxt(x.items) ? `<tr><td></td><td colspan="3" class="muted" style="padding-top:0">${esc(packItemsTxt(x.items))}</td></tr>` : ''}`; }).join('');
+  const reg = me.packReg && !me.viewer, done = d && d.status === 'registered';
+  box.innerHTML = `
+    <div class="card"><b style="font-size:17px">大加總</b>
+      <p class="muted" style="margin:2px 0 6px">外包裝（破壞袋、紙箱、原箱、自備箱）要等於單數；一單用兩箱會多出來，沒關係。${S.packFrom === 'packs' ? '應填單數是最後一次存的時候算的。' : '取消、保留不出貨的單不算。'}</p>
+      <table class="lt"><tr><th>物流</th><th>應填</th><th>外包裝</th><th></th></tr>${chRows || '<tr><td colspan="4" class="muted">沒有訂單</td></tr>'}</table></div>
+    <div class="grp-h">已儲存（${es.length} 筆）</div>
+    <div class="list">${es.map(e => `<div class="item" style="cursor:default"><div class="main">
+        <div class="t" style="font-size:16px">${esc(e.ship)}・${esc(packItemsTxt(e.items))}</div>
+        <div class="s">${esc(e.byName || e.by)} ${fmtTime(e.at)}${e.editedAt ? `・${esc(e.editedByName || e.editedBy)} ${fmtTime(e.editedAt)} 修改` : ''}</div></div>
+        ${can ? `<button class="btn ghost small" data-pe="${esc(e.id)}" style="flex:none">編輯</button><button class="btn ghost small" data-px="${esc(e.id)}" style="flex:none;color:var(--warn)">刪除</button>` : ''}</div>`).join('') || '<div class="card muted">還沒有紀錄。整批包完再填就好，也可以先填一部分，之後再加。</div>'}</div>
+    ${es.length ? `<div class="card" style="margin-top:14px"><b style="font-size:17px">給登記的同仁（ERP 工序）</b>
+      <table class="lt" style="margin-top:6px">${packErpLines(d).map(([a, b]) => `<tr><td>${esc(a)}</td><td style="text-align:right;white-space:nowrap"><b>× ${b}</b></td></tr>`).join('')}</table>
+      <p class="muted" style="margin:6px 0 0">包材是全部物流合計；寄件處理一箱算一次（一單兩箱＝兩次），宅配沒有寄件處理。原箱、自備箱、廠商自備氣泡袋不收包材費。</p>
+      ${reg ? (done ? '<button class="btn ghost" id="pkUnreg" style="margin-top:10px">退回修改（取消已登記）</button>' : `<button class="btn sec" id="pkReg" style="margin-top:10px">✓ 已登記 ERP</button>${packShortN(d, exp) ? `<p class="muted" style="color:var(--warn);margin:4px 0 0">還有 ${esc(packShortText(d, exp))}，確定都填完了再登記。</p>` : ''}`) : ''}</div>` : ''}`;
+  box.querySelectorAll('[data-pe]').forEach(b => b.onclick = () => { const e = es.find(x => x.id === b.dataset.pe); if(!e) return;
+    S.pf = {ch: e.ship, g: '', pick: '', q: 1, items: {...e.items}, edit: e.id}; drawPackForm(); window.scrollTo(0, 0); });
+  box.querySelectorAll('[data-px]').forEach(b => b.onclick = async () => { const e = es.find(x => x.id === b.dataset.px); if(!e || !confirm(`刪除這筆？\n${e.ship}・${packItemsTxt(e.items)}`)) return;
+    try{ await api.deletePackEntry(S.packId, e.id); if(S.pf && S.pf.edit === e.id) S.pf = null; toast('已刪除'); }catch(err){ toast('刪除失敗：' + err.message, 5000); } });
+  const rg = $('#pkReg'); if(rg) rg.onclick = async () => {
+    if(!confirm('確定已經把這些登記到 ERP 了？登記後同仁就不能再改。')) return;
+    try{ await api.setPackStatus(S.packId, {status: 'registered', registeredBy: me.email, registeredByName: me.name, registeredAt: Date.now()}); toast('已標記為已登記');
+      if(!S.task) api.updateTask(S.packId, {'pack.reg': true}).catch(() => {}); }   // 從待登記清單進來：任務可能已經刪了，寫不到沒關係
+    catch(err){ toast('失敗：' + err.message, 5000); }
+  };
+  const ur = $('#pkUnreg'); if(ur) ur.onclick = async () => {
+    if(!confirm('退回修改？同仁就能再改包材，改完要重新登記。')) return;
+    try{ await api.setPackStatus(S.packId, {status: 'open', unregBy: me.email, unregAt: Date.now()}); if(!S.task) api.updateTask(S.packId, {'pack.reg': false}).catch(() => {}); toast('已退回，可以修改'); }
+    catch(err){ toast('失敗：' + err.message, 5000); }
+  };
+}
+// ERP 登記清單：包材（全部物流合計，不收費的不列）＋寄件處理[超商／蝦皮](小中大)
+function packErpLines(d){
+  const T = packTotals(d), mat = {}, out = [];
+  PACK_CH.forEach(c => Object.entries(T[c].items).forEach(([k, q]) => { const it = PI[k]; if(it && !it.free && q) mat[k] = (mat[k] || 0) + q; }));
+  PACK_ITEMS.forEach(it => { if(mat[it.k]) out.push([it.erp || it.label, mat[it.k]]); });
+  ['超商', '蝦皮'].forEach(c => { const z = {s: 0, m: 0, l: 0}; Object.entries(T[c].items).forEach(([k, q]) => { const it = PI[k]; if(it && it.outer && it.size) z[it.size] += q; });
+    ['s', 'm', 'l'].forEach(s => { if(z[s]) out.push([`寄件處理[${c}]${SIZE_TXT[s]}`, z[s]]); }); });
+  return out;
+}
+function packSheet(d){
+  const exp = d.expected || {}, T = packTotals(d);
+  const rows = [['物流', '內容', '應填單數', '外包裝', '填寫人', '時間（修改）']];
+  packEntries(d).forEach(e => rows.push([e.ship, packItemsTxt(e.items), '', '', e.byName || e.by, fullTime(e.at) + (e.editedAt ? `（${e.editedByName || e.editedBy} ${fullTime(e.editedAt)} 修改）` : '')]));
+  rows.push([], ['大加總']);
+  PACK_CH.forEach(c => { if(exp[c] || T[c].n) rows.push([c, packItemsTxt(T[c].items), exp[c] || 0, T[c].outer]); });
+  rows.push([], ['ERP 工序', '數量']);
+  packErpLines(d).forEach(([a, b]) => rows.push([a, b]));
+  rows.push([], [d.status === 'registered' ? `已登記 ERP：${d.registeredByName || d.registeredBy || ''} ${fullTime(d.registeredAt)}` : '還沒登記 ERP']);
+  return rows;
+}
 
 /* ================= 異動：取消／優先 ================= */
 function openFlagSheet(){
@@ -1957,6 +2237,8 @@ api.onAuth(async (user, err) => {
   if(me.viewer){ me.locMgr = false; me.locAdmins = []; }
   else try{ const st = await api.getSettings(); me.locMgr = me.admin || (st.locAdmins || []).map(x => String(x).toLowerCase()).includes(me.email); me.locAdmins = st.locAdmins || []; }
   catch(e){ me.locMgr = me.admin; me.locAdmins = []; }
+  me.packReg = me.admin; me.packRegs = [];
+  if(!me.viewer) try{ const ps = await api.getPackSettings(); me.packRegs = (ps.registrars || []).map(x => String(x).toLowerCase()); me.packReg = me.admin || me.packRegs.includes(me.email); }catch(e){}
   if(!me.warehouses.length && !me.admin){ renderLogin(`${me.email} 的 Hub 帳號還沒有設定倉庫，請聯絡管理員到 Hub 勾選你所屬的倉庫。`); return; }
   // 雲端的選擇優先；讀不到（網路慢、離線）4 秒後改用這支手機上次的選擇，不卡住
   let cloud = null; if(!me.viewer) try{ cloud = await Promise.race([api.getWhPref(me.email), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 4000))]); }catch(e){ cloud = null; }

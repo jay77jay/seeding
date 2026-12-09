@@ -1,6 +1,18 @@
 # Firestore 規則變更紀錄（Firebase 專案 ezfun-warehouse-billing）
 
 Hub 所有系統共用同一份規則。改規則前，先在 Firebase 模擬器跑 `tests/rules.test.mjs`；發布後若有異常，到 Firebase 後台 Firestore → 規則 → 左側版本紀錄還原。
+
+## 2026-12-09 播種包材紀錄：pack_records、pack_settings
+
+- **為什麼**：播種頁新增「📦 包材紀錄」，同仁填包材用量給登記人登記 ERP；登記後不能再被一般員工改。
+- **改了什麼**
+  - 預設規則排除 `pack_records`、`pack_settings`
+  - `pack_records/{taskId}`：員工＋可看播種的訪客能讀；員工能新增／修改（status 必須是 open、taskId＝文件 id），已登記（registered）後只有登記人能改；**任何人都不能刪**（任務刪掉也要保留）
+  - 登記人＝Hub 超級管理員，或 `pack_settings/config.registrars` 名單內的員工
+  - `pack_settings/{doc}`：員工能讀，只有 Hub 超級管理員能寫
+  - 臨時人員（匿名）讀不到（播種頁對臨時人員不顯示包材紀錄）
+- **測試**：模擬器 127 項全過（新增包材 21 項）。
+- **發布**：2026-12-09 Claude 用 `firebase deploy --only firestore:rules`（Jay 同意）。發布前用規則 API 比對線上版＝repo 12/3 版（ruleset 665de8e5…，2026-12-03 08:38 UTC），沒有別人改過；**還原點就是那一版**。發布後再讀一次線上版＝本機檔案。
 
 ## 2026-12-03 手機推播：push_subs、push_outbox、push_rate
 
