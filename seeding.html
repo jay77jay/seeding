@@ -219,7 +219,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-14-3 工序改成搜尋；常用工序（☆）釘到「② 包材」那排直接點。pack_proc_pins/{ERP 客戶 cid}＝{names[]（ERP 工序名）,updatedAt,updatedBy}，
      同一個客戶大家共用；用 arrayUnion／arrayRemove，兩人同時加不會互蓋（預設規則：Hub 名單內員工可讀寫）。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-14-4';
+const SEED_VERSION = '2026-12-14-5';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -1799,7 +1799,7 @@ const statsText = t => t.statsAt ? `${t.statsByName || t.statsBy || ''} ${fmtTim
    同仁整批結束後填（不用每包一單就記）：先選物流（超商／蝦皮／宅配）→ 選包材＋數量 → 「儲存這筆」，之後隨時再加一筆往上疊。
    物流分類：每單本來就帶 ship（7-11、全家、蝦皮店到店、新竹…），自動算出各物流「應填單數」（取消、保留不出貨的不算）。
    外包裝一單一個；一單兩箱（拆單、裝不下）就多 1 個，寄件處理也收兩次 → 外包裝比單數多只提示、不擋。
-   寄件處理只有超商／蝦皮：破壞袋、S、M＝小；L、XL＝中；XXL＝大；原箱、自備箱（不收包材費）選的時候就選大小；特規 A／B 比 XXL 大，只有宅配能選。
+   寄件處理只有超商／蝦皮：破壞袋、S、M＝小；L、XL＝中；XXL＝大；原箱、廠商自備包材（不收包材費）選的時候就選大小；特規 A／B 比 XXL 大，只有宅配能選。
    登記：負責登記 ERP 的同仁（pack_settings/config.registrars＋Hub 超級管理員）從任務清單「📋 包材待登記」照換算好的清單登記，按「已登記 ERP」後鎖定。 */
 const PACK_CH = ['超商', '蝦皮', '宅配'];
 const SIZE_TXT = {s: '(小)(<60)', m: '(中)(61-90)', l: '(大)(91-105)'};
@@ -1809,9 +1809,9 @@ const PACK_ITEMS = [
   ['bag2', '破壞袋(2元)', 'bag', 's'], ['bag4', '破壞袋(4元)', 'bag', 's'], ['bag6', '破壞袋(6元)', 'bag', 's'], ['bag8', '破壞袋(8元)', 'bag', 's'],
   ['boxS', '紙箱 S', 'box', 's'], ['boxM', '紙箱 M', 'box', 's'], ['boxL', '紙箱 L', 'box', 'm'], ['boxXL', '紙箱 XL', 'box', 'm'], ['boxXXL', '紙箱 XXL', 'box', 'l'],
   ['boxSA', '特規A', 'box', '', 'home'], ['boxSB', '特規B', 'box', '', 'home'],
-  ['orig', '原箱', 'other', '', 'home', 1], ['own', '廠商自備箱', 'other', '', 'home', 1],
+  ['orig', '原箱', 'other', '', 'home', 1], ['own', '廠商自備包材', 'other', '', 'home', 1],
   ...['s', 'm', 'l'].flatMap(z => [['orig_' + z, `原箱（${SIZE_ZH[z]}）`, 'other', z, 'store', 1]]),
-  ...['s', 'm', 'l'].flatMap(z => [['own_' + z, `自備箱（${SIZE_ZH[z]}）`, 'other', z, 'store', 1]]),
+  ...['s', 'm', 'l'].flatMap(z => [['own_' + z, `廠商自備包材（${SIZE_ZH[z]}）`, 'other', z, 'store', 1]]),
   ['bub', '一般氣泡紙', 'bub'], ['bubS', '強力氣泡紙', 'bub'], ['bubCol', '氣泡柱', 'bub', '', '', 0, '加工-強力氣泡紙(氣泡柱)'], ['bubOwn', '廠商自備氣泡袋', 'bub', '', '', 1],
 ].map(([k, label, g, size, only, free, erp]) => ({k, label, g, size: size || '', only: only || '', free: !!free, erp: erp || '', outer: g !== 'bub'}));
 const PI = Object.fromEntries(PACK_ITEMS.map(x => [x.k, x]));
@@ -2010,7 +2010,7 @@ function drawPackForm(){
       <div id="procRes"></div>
       <div class="muted" style="margin-top:6px">這批有做的工序都要填，數量填整批做了幾次。名稱照 ERP，登記的同仁直接照抄。</div></div>` : ''}
     ${f.g && its ? `<div class="chips" style="margin:6px 0;padding:8px;background:var(--soft);border-radius:10px">${its.map((it, i) => `<button class="chip ${f.pick === it.k ? 'on' : ''}" data-pi2="${i}">${esc(it.label)}${f.items[it.k] ? ` <b>×${f.items[it.k]}</b>` : ''}</button>`).join('')}</div>
-      ${f.g === 'other' ? `<div class="muted">${f.ch === '宅配' ? '原箱、自備箱不收包材費。' : '原箱、自備箱不收包材費，但超商／蝦皮要收寄件處理，請選大小。'}</div>` : ''}
+      ${f.g === 'other' ? `<div class="muted">${f.ch === '宅配' ? '原箱、廠商自備包材不收包材費。' : '原箱、廠商自備包材不收包材費，但超商／蝦皮要收寄件處理，請選大小。'}</div>` : ''}
       ${f.g === 'box' && f.ch !== '宅配' ? '<div class="muted">特規A、B 比 XXL 大，超商／蝦皮寄不了，只有宅配能選。</div>' : ''}` : ''}
     ${pick ? `<div class="row" style="margin:8px 0;gap:6px"><b style="flex:1 1 auto">${esc(pick.label)}</b>
       <button class="btn ghost small" id="pfMinus" style="flex:none;width:44px;font-size:20px">−</button>
@@ -2065,7 +2065,7 @@ function drawPackLower(){
   const reg = me.packReg && !me.viewer, done = d && d.status === 'registered';
   box.innerHTML = `
     <div class="card"><b style="font-size:17px">大加總</b>
-      <p class="muted" style="margin:2px 0 6px">外包裝（破壞袋、紙箱、原箱、自備箱）要等於單數；一單用兩箱會多出來，沒關係。${S.packFrom === 'packs' ? '應填單數是最後一次存的時候算的。' : '取消、保留不出貨的單不算。'}</p>
+      <p class="muted" style="margin:2px 0 6px">外包裝（破壞袋、紙箱、原箱、廠商自備包材）要等於單數；一單用兩箱會多出來，沒關係。${S.packFrom === 'packs' ? '應填單數是最後一次存的時候算的。' : '取消、保留不出貨的單不算。'}</p>
       <table class="lt"><tr><th>物流</th><th>應填</th><th>外包裝</th><th></th></tr>${chRows || '<tr><td colspan="4" class="muted">沒有訂單</td></tr>'}</table></div>
     <div class="grp-h">已儲存（${es.length} 筆）</div>
     <div class="list">${es.map(e => `<div class="item" style="cursor:default"><div class="main">
@@ -2075,7 +2075,7 @@ function drawPackLower(){
     ${es.length ? `<div class="card" style="margin-top:14px"><b style="font-size:17px">給登記的同仁（ERP 工序）</b>
       <table class="lt" style="margin-top:6px">${packErpLines(d).map(([a, b]) => `<tr><td>${esc(a)}</td><td style="text-align:right;white-space:nowrap"><b>× ${b}</b></td></tr>`).join('')}</table>
       ${d && d.cname ? `<p class="muted" style="margin:6px 0 0">工序是 ERP 客戶「${esc(d.cname)}」的工序名稱。</p>` : ''}
-      <p class="muted" style="margin:6px 0 0">包材、工序是全部物流合計；寄件處理一箱算一次（一單兩箱＝兩次），宅配沒有寄件處理。原箱、自備箱、廠商自備氣泡袋不收包材費。</p>
+      <p class="muted" style="margin:6px 0 0">包材、工序是全部物流合計；寄件處理一箱算一次（一單兩箱＝兩次），宅配沒有寄件處理。原箱、廠商自備包材、廠商自備氣泡袋不收包材費。</p>
       ${reg ? (done ? '<button class="btn ghost" id="pkUnreg" style="margin-top:10px">退回修改（取消已登記）</button>' : `<button class="btn sec" id="pkReg" style="margin-top:10px">✓ 已登記 ERP</button>${packShortN(d, exp) ? `<p class="muted" style="color:var(--warn);margin:4px 0 0">還有 ${esc(packShortText(d, exp))}，確定都填完了再登記。</p>` : ''}`) : ''}</div>` : ''}`;
   box.querySelectorAll('[data-pe]').forEach(b => b.onclick = () => { const e = es.find(x => x.id === b.dataset.pe); if(!e) return;
     S.pf = {ch: e.ship, g: '', pick: '', q: 1, items: {...e.items}, edit: e.id}; drawPackForm(); window.scrollTo(0, 0); });
