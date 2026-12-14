@@ -216,8 +216,10 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      任務 pack＝{n（外包裝數）,short（還差幾單）,reg（已登記）,at} 給清單顯示「包材未填」。pack_settings/config.registrars[]：登記人名單（只有 Hub 超級管理員能改）
    v2026-12-14-2 工序：包材紀錄可加 ERP 該客戶的工序（品檢QC、貼標放DM、剪標、換袋、紙板…），items 的 key 是「p:工序名稱」（照 ERP 原名，登記不會對錯）；
      依任務 project 對 ERP customers（同倉）找客戶，對不到讓同仁選一次，存在 pack_records 的 cid／cname。只有按「工序」時才讀 ERP（warehouses、customers、processes）。
+   v2026-12-14-3 工序改成搜尋；常用工序（☆）釘到「② 包材」那排直接點。pack_proc_pins/{ERP 客戶 cid}＝{names[]（ERP 工序名）,updatedAt,updatedBy}，
+     同一個客戶大家共用；用 arrayUnion／arrayRemove，兩人同時加不會互蓋（預設規則：Hub 名單內員工可讀寫）。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-14-2';
+const SEED_VERSION = '2026-12-14-3';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -369,6 +371,8 @@ function fireApi(){
     async erpCusts(whName){ const ws = await db.collection('warehouses').get(), w = ws.docs.find(d => d.data().name === whName); if(!w) return [];
       const qs = await db.collection('customers').where('wh', '==', w.id).get(); return qs.docs.map(d => ({id: d.id, name: d.data().name || d.id})); },
     async erpProcs(cid){ const qs = await db.collection('customers').doc(cid).collection('processes').get(); return qs.docs.map(d => ({id: d.id, ...d.data()})); },
+    async getProcPins(cid){ const d = await db.collection('pack_proc_pins').doc(cid).get(); return (d.exists && d.data().names) || []; },
+    pinProc(cid, name, on){ return db.collection('pack_proc_pins').doc(cid).set({names: on ? FV.arrayUnion(name) : FV.arrayRemove(name), updatedAt: Date.now(), updatedBy: me.email}, {merge: true}); },
     setPackSettings(patch){ return db.collection('pack_settings').doc('config').set(patch, {merge: true}); },
   };
 }
@@ -419,6 +423,7 @@ function demoApi(){
   const newTask = (wh = '汐止倉') => { extra.push({...task, id: 'demo' + (extra.length + 2), name: '新任務 ' + (extra.length + 2), wh, createdBy: 'boss@test', createdByName: '主管', assignees: [], members: [], createdAt: Date.now()}); emit(); };
   const outbox = {}; window.__demoOutbox = outbox;
   // 包材示範：一個已經刪除的舊任務還沒登記（測試「包材待登記」清單）
+  const demoPins = {c1: ['品檢QC(15-20秒)']};
   const packs = {old1: {taskId: 'old1', taskName: '暮雨 1205', project: '暮雨', wh: '汐止倉', status: 'open', expected: {超商: 20, 蝦皮: 0, 宅配: 8}, updatedAt: Date.now() - 864e5 * 3,
     entries: {e1: {ship: '超商', items: {boxM: 15, boxL: 5, bub: 6}, by: 'x@test', byName: '臨時工', at: Date.now() - 864e5 * 3}, e2: {ship: '宅配', items: {boxXL: 6, boxSA: 2, bubCol: 3}, by: 'x@test', byName: '臨時工', at: Date.now() - 864e5 * 3}}}};
   let packSettings = {registrars: []};
@@ -473,6 +478,8 @@ function demoApi(){
     async setPackStatus(id, patch){ Object.entries(patch).forEach(([k, v]) => { if(v === null) delete packs[id][k]; else packs[id][k] = v; }); emit(); },
     watchPackOpen(cb){ const f = () => cb(Object.values(packs).filter(d => d.status === 'open').map(d => JSON.parse(JSON.stringify(d)))); subs.add(f); f(); return () => subs.delete(f); },
     async getPackSettings(){ return {...packSettings}; },
+    async getProcPins(cid){ return [...(demoPins[cid] || [])]; },
+    async pinProc(cid, name, on){ const a = demoPins[cid] = demoPins[cid] || []; if(on && !a.includes(name)) a.push(name); if(!on && a.includes(name)) a.splice(a.indexOf(name), 1); },
     async erpCusts(){ return [{id: 'c1', name: '測試專案'}, {id: 'c2', name: '暮雨'}, {id: 'c3', name: '家物市'}, {id: 'c4', name: '極勁'}]; },
     async erpProcs(cid){ return [['訂單處理費', '服務費'], ['破壞袋-4元', '耗材'], ['俬儲紙箱[M](46-60)', '耗材'], ['寄件處理[超商](小)(<60)', '服務費'], ['強力氣泡紙', '耗材'], ['紙板', '耗材'],
       ['品檢QC(15-20秒)', '加工'], ['貼標放DM', '加工'], ['剪標', '加工'], ['換袋', '加工']].map(([name, category], i) => ({id: cid + i, name, category, order: i})); },
@@ -1814,7 +1821,7 @@ const isProcK = k => String(k).startsWith('p:');
 const packLabel = k => isProcK(k) ? k.slice(2) : (PI[k] || {label: k}).label;
 // ERP 工序（v2026-12-14-2）：上面固定按鈕已經有的（破壞袋、紙箱、氣泡）和自動算的（寄件處理、訂單處理費）不列，免得重複登記
 const PROC_SKIP = /破壞袋|紙箱|氣泡|寄件處理|訂單處理/;
-const ERP = {custs: {}, procs: {}, busy: {}};
+const ERP = {custs: {}, procs: {}, pins: {}, busy: {}};
 function erpLoad(kind, key, fn){
   const box = ERP[kind]; if(box[key] || ERP.busy[kind + key]) return box[key];
   ERP.busy[kind + key] = true;
@@ -1945,12 +1952,39 @@ function procHead(f, d){
   return `<div class="muted" style="margin:4px 0">${f.cid === '-' ? '請選客戶' : `找不到「${esc(packProject(d))}」對應的 ERP 客戶，請選一次`}（選了會記在這份紀錄）：</div>
     <select id="pfCust" style="width:100%;padding:8px;font-size:16px;border:1px solid var(--line);border-radius:8px"><option value="">— 選 ${esc(wh)} 的客戶 —</option>${[...cs].sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-TW')).map((x, i) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select>`;
 }
-// 回傳 null＝還在讀或還沒選客戶（不畫選項）
+// 目前確定的 ERP 客戶（客戶清單還沒讀到或沒對到＝''）
+function packCidOk(f, d){ const cs = ERP.custs[packWh(d)], cid = packCid(f, d); return cs && cid && cs.some(x => x.id === cid) ? cid : ''; }
+// 回傳 null＝還在讀或還沒選客戶
 function procItems(f, d){
-  const cs = ERP.custs[packWh(d)]; if(!cs) return null;
-  const cid = packCid(f, d); if(!cid || !cs.some(x => x.id === cid)) return null;
+  const cid = packCidOk(f, d); if(!cid) return null;
   const ps = erpLoad('procs', cid, () => api.erpProcs(cid)); if(!ps) return null;
   return ps.filter(p => p.name && !PROC_SKIP.test(p.name)).sort((a, b) => (a.order ?? 999) - (b.order ?? 999)).map(p => ({k: 'p:' + p.name, label: p.name}));
+}
+// 常用工序（v2026-12-14-3）：釘在「② 包材」那排
+function procPins(f, d){ const cid = packCidOk(f, d); if(!cid) return []; return (erpLoad('pins', cid, () => api.getProcPins(cid)) || []).map(n => ({k: 'p:' + n, label: n})); }
+// 搜尋結果只重畫下面那塊，打字時輸入框不會跳掉
+function drawProcRes(){
+  const box = $('#procRes'), f = S.pf; if(!box || !f) return;
+  const d = S.pack, all = procItems(f, d);
+  if(!all){ box.innerHTML = packCidOk(f, d) ? '<div class="muted">讀取 ERP 工序中…</div>' : ''; return; }
+  const cid = packCidOk(f, d), pins = new Set(ERP.pins[cid] || []);
+  const ws = String(f.pq || '').toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = ws.length ? all.filter(it => ws.every(w => it.label.toLowerCase().includes(w))) : [];
+  box.innerHTML = !all.length ? '<div class="muted">這個客戶在 ERP 沒有其他工序。</div>'
+    : !ws.length ? `<div class="muted">輸入關鍵字找工序（共 ${all.length} 項），例如：品檢、貼標、紙板。按 ☆ 加到常用，下次直接在上面那排點。</div>`
+    : !hits.length ? `<div class="muted">找不到「${esc(f.pq)}」。</div>`
+    : `<div class="list" style="margin-top:6px">${hits.slice(0, 30).map((it, i) => `<div class="row" style="gap:6px;margin:4px 0">
+        <button class="chip ${f.pick === it.k ? 'on' : ''}" data-pr="${i}" style="flex:1 1 auto;text-align:left">${esc(it.label)}${f.items[it.k] ? ` <b>×${f.items[it.k]}</b>` : ''}</button>
+        <button class="btn ghost small" data-pst="${i}" style="flex:none;${pins.has(it.label) ? 'color:#BA7517' : ''}">${pins.has(it.label) ? '★ 常用' : '☆ 加常用'}</button></div>`).join('')}</div>
+      ${hits.length > 30 ? `<div class="muted">還有 ${hits.length - 30} 項，請打更多字縮小範圍。</div>` : ''}`;
+  box.querySelectorAll('[data-pr]').forEach(b => b.onclick = () => { f.pick = hits[+b.dataset.pr].k; f.q = 1; drawPackForm(); const q = $('#pfQ'); if(q) q.select(); });
+  box.querySelectorAll('[data-pst]').forEach(b => b.onclick = async () => {
+    const name = hits[+b.dataset.pst].label, on = !pins.has(name), arr = ERP.pins[cid] = [...(ERP.pins[cid] || [])].filter(x => x !== name);
+    if(on) arr.push(name);
+    drawPackForm();
+    try{ await api.pinProc(cid, name, on); toast(on ? `已加到常用：${name}` : `已從常用拿掉：${name}`); }
+    catch(e){ toast('常用工序存不進去：' + e.message, 5000); delete ERP.pins[cid]; drawPackForm(); }
+  });
 }
 function drawPackForm(){
   const box = $('#packForm'); if(!box) return;
@@ -1960,19 +1994,24 @@ function drawPackForm(){
       : me.viewer ? '<div class="banner info">👀 訪客只能看，不能填。</div>' : '';
     return;
   }
-  const f = packFormState(exp), its = f.g === 'proc' ? procItems(f, d) : PACK_ITEMS.filter(it => it.g === f.g && packOk(it, f.ch));
+  const f = packFormState(exp), its = f.g === 'proc' ? null : PACK_ITEMS.filter(it => it.g === f.g && packOk(it, f.ch));
+  { const wh = packWh(d); erpLoad('custs', wh, () => api.erpCusts(wh)); }   // 先讀客戶，常用工序才排得出來
+  const pins = procPins(f, d);
   const pick = PI[f.pick] || (isProcK(f.pick) ? {k: f.pick, label: packLabel(f.pick)} : null);
   box.innerHTML = `<div class="card">
     <div class="row" style="margin-bottom:6px"><b style="font-size:17px">${f.edit ? '✏️ 修改這筆' : '➕ 新增一筆'}</b>${f.edit ? '<button class="btn ghost small" id="pfCancel" style="flex:none">取消修改</button>' : ''}</div>
     <div class="muted">① 物流</div>
     <div class="seg" style="margin:4px 0 8px">${PACK_CH.map(c => `<button data-pch="${c}" class="${f.ch === c ? 'on' : ''}">${c}<span style="font-weight:400;font-size:12px">（${exp[c] || 0} 單）</span></button>`).join('')}</div>
     <div class="muted">② 包材</div>
-    <div class="chips" style="margin:4px 0 6px">${PACK_GROUPS.map(([g, l]) => `<button class="chip ${f.g === g ? 'on' : ''}" data-pg="${g}">${l} ▸</button>`).join('')}</div>
-    ${f.g === 'proc' ? procHead(f, d) : ''}
-    ${f.g && its ? `<div class="chips" style="margin:6px 0;padding:8px;background:var(--soft);border-radius:10px">${its.length ? '' : '<span class="muted">這個客戶在 ERP 沒有其他工序。</span>'}${its.map((it, i) => `<button class="chip ${f.pick === it.k ? 'on' : ''}" data-pi2="${i}">${esc(it.label)}${f.items[it.k] ? ` <b>×${f.items[it.k]}</b>` : ''}</button>`).join('')}</div>
+    <div class="chips" style="margin:4px 0 6px">${PACK_GROUPS.map(([g, l]) => `<button class="chip ${f.g === g ? 'on' : ''}" data-pg="${g}">${g === 'proc' ? '🔍 搜尋工序' : l + ' ▸'}</button>`).join('')}
+      ${pins.map((it, i) => `<button class="chip ${f.pick === it.k ? 'on' : ''}" data-pin="${i}">⭐ ${esc(it.label)}${f.items[it.k] ? ` <b>×${f.items[it.k]}</b>` : ''}</button>`).join('')}</div>
+    ${f.g === 'proc' ? `<div style="margin:6px 0;padding:8px;background:var(--soft);border-radius:10px">${procHead(f, d)}
+      ${packCidOk(f, d) ? `<input id="pfPQ" type="search" placeholder="搜尋工序：品檢、貼標、紙板…" value="${esc(f.pq || '')}" autocomplete="off" style="width:100%;padding:8px;font-size:16px;border:1px solid var(--line);border-radius:8px;margin-top:4px">` : ''}
+      <div id="procRes"></div>
+      <div class="muted" style="margin-top:6px">這批有做的工序都要填，數量填整批做了幾次。名稱照 ERP，登記的同仁直接照抄。</div></div>` : ''}
+    ${f.g && its ? `<div class="chips" style="margin:6px 0;padding:8px;background:var(--soft);border-radius:10px">${its.map((it, i) => `<button class="chip ${f.pick === it.k ? 'on' : ''}" data-pi2="${i}">${esc(it.label)}${f.items[it.k] ? ` <b>×${f.items[it.k]}</b>` : ''}</button>`).join('')}</div>
       ${f.g === 'other' ? `<div class="muted">${f.ch === '宅配' ? '原箱、自備箱不收包材費。' : '原箱、自備箱不收包材費，但超商／蝦皮要收寄件處理，請選大小。'}</div>` : ''}
-      ${f.g === 'box' && f.ch !== '宅配' ? '<div class="muted">特規A、B 比 XXL 大，超商／蝦皮寄不了，只有宅配能選。</div>' : ''}
-      ${f.g === 'proc' ? '<div class="muted">這批有做的工序都要填（品檢、貼標、放 DM、剪標、換袋、加紙板…），數量填整批做了幾次。名稱照 ERP，登記的同仁直接照抄。</div>' : ''}` : ''}
+      ${f.g === 'box' && f.ch !== '宅配' ? '<div class="muted">特規A、B 比 XXL 大，超商／蝦皮寄不了，只有宅配能選。</div>' : ''}` : ''}
     ${pick ? `<div class="row" style="margin:8px 0;gap:6px"><b style="flex:1 1 auto">${esc(pick.label)}</b>
       <button class="btn ghost small" id="pfMinus" style="flex:none;width:44px;font-size:20px">−</button>
       <input id="pfQ" type="number" inputmode="numeric" min="1" value="${f.q}" style="flex:none;width:70px;padding:8px;font-size:18px;text-align:center;border:1px solid var(--line);border-radius:8px">
@@ -1992,6 +2031,8 @@ function drawPackForm(){
   box.querySelectorAll('[data-pg]').forEach(b => b.onclick = () => { f.g = f.g === b.dataset.pg ? '' : b.dataset.pg; f.pick = ''; redraw(); });
   box.querySelectorAll('[data-pi2]').forEach(b => b.onclick = () => { f.pick = its[+b.dataset.pi2].k; f.q = 1; redraw(); const q = $('#pfQ'); if(q) q.select(); });
   box.querySelectorAll('[data-pdel]').forEach(b => b.onclick = () => { delete f.items[Object.keys(f.items)[+b.dataset.pdel]]; redraw(); });
+  box.querySelectorAll('[data-pin]').forEach(b => b.onclick = () => { f.g = ''; f.pick = pins[+b.dataset.pin].k; f.q = 1; redraw(); const q = $('#pfQ'); if(q) q.select(); });
+  const pq = $('#pfPQ'); if(pq){ pq.oninput = () => { f.pq = pq.value; drawProcRes(); }; drawProcRes(); if(!f.pq && !pick) pq.focus(); }
   const pc = $('#pfCust'); if(pc) pc.onchange = () => { f.cid = pc.value; f.pick = ''; redraw(); };
   const px = $('#pfCustSw'); if(px) px.onclick = () => { f.cid = '-'; f.pick = ''; redraw(); };
   const qv = () => { const v = Math.floor(Number($('#pfQ').value)); return v > 0 ? Math.min(v, 99999) : 0; };
