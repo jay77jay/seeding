@@ -219,7 +219,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-14-3 工序改成搜尋；常用工序（☆）釘到「② 包材」那排直接點。pack_proc_pins/{ERP 客戶 cid}＝{names[]（ERP 工序名）,updatedAt,updatedBy}，
      同一個客戶大家共用；用 arrayUnion／arrayRemove，兩人同時加不會互蓋（預設規則：Hub 名單內員工可讀寫）。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-14-6';
+const SEED_VERSION = '2026-12-14-7';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -504,6 +504,8 @@ const issueRaw = (r, slot) => (r.issues || {})[slot] || null;
 const issueOf = (r, slot) => { const x = issueRaw(r, slot); return x && !x.solved ? x : null; };
 const solvedOf = (r, slot) => (issueRaw(r, slot) || {}).solved || null;
 const outcomeOf = (r, slot) => { const v = solvedOf(r, slot); return v ? v.outcome || 'ship' : ''; };
+// 購買人名字是空的就不要多一個「・」（v2026-12-14-7）
+const nmD = n => n ? '・' + esc(n) : '';
 const OUTCOME = {ship: '補好了，照常出貨', hold: '保留不出貨', pass: '例外放行', void: '確定取消'};
 const OUTCOME_SUB = {ship: '缺件補上、拿錯已換，回去把商品核對完', hold: '已經包好、留倉不寄（等客戶回覆、包裹不拆）；不算這一波的籃數，包材照算', pass: '例如少件但客戶同意先寄、贈品缺貨照寄；直接算完成',
   void: '沒有包、整單不出貨；跟取消的單一樣，不算籃數、也不算包材'};
@@ -1050,7 +1052,7 @@ function renderBatch(app, b){
 /* 點單序清單的一單：記斷點或回報問題（v2026-12-08-1） */
 function openBatchRow(b, o){
   const m = $('#modal'), sh = $('#sheet'); m.hidden = false;
-  sh.innerHTML = `<div class="row" style="margin-bottom:6px"><b style="font-size:18px">單序 ${esc(o.seq)}・${esc(o.name)}</b><button class="btn ghost small" id="mClose" style="flex:none">關閉</button></div>
+  sh.innerHTML = `<div class="row" style="margin-bottom:6px"><b style="font-size:18px">單序 ${esc(o.seq)}${nmD(o.name)}</b><button class="btn ghost small" id="mClose" style="flex:none">關閉</button></div>
     <div class="muted" style="margin-bottom:10px">${esc(o.id)}・末三碼 ${esc(o.p3)}</div>
     <button class="btn" id="rCp">📍 我做到這一單（記斷點）</button>
     <button class="btn ghost" id="rIss" style="margin-top:8px">回報這一單的問題（缺件、多件、拿錯、取消）</button>`;
@@ -1104,7 +1106,7 @@ function openBatchIssue(b, o){
   const key = o ? String(o.seq) : 'all', old0 = (b.issues || {})[key], old = old0 && !old0.solved ? old0 : null;
   const types = o ? BISSUE : {short: '缺貨（缺幾份）', other: '其他'};
   let type = old && types[old.type] ? old.type : 'short';
-  sh.innerHTML = `<div class="row" style="margin-bottom:6px"><b style="font-size:18px">${o ? `單序 ${esc(o.seq)}・${esc(o.name)}` : `${esc(b.code)} 整批問題`}</b><button class="btn ghost small" id="mClose" style="flex:none">關閉</button></div>
+  sh.innerHTML = `<div class="row" style="margin-bottom:6px"><b style="font-size:18px">${o ? `單序 ${esc(o.seq)}${nmD(o.name)}` : `${esc(b.code)} 整批問題`}</b><button class="btn ghost small" id="mClose" style="flex:none">關閉</button></div>
     <div class="muted" style="margin-bottom:8px">${o ? `${esc(o.id)}・末三碼 ${esc(o.p3)}` : `每單 ${itemsTxt(b.items)}，共 ${b.n} 單`}</div>
     <div class="seg" id="itype">${Object.entries(types).map(([k, v]) => `<button data-t="${k}" class="${k === type ? 'on' : ''}">${v}</button>`).join('')}</div>
     ${o ? '' : `<input class="search" id="ishort" type="number" inputmode="numeric" min="1" max="${b.n}" placeholder="缺幾份（包不出來的單數）" value="${old && old.n ? old.n : ''}" style="margin-bottom:8px">`}
@@ -1208,7 +1210,7 @@ function searchHits(q){
     if(String(o.seq) === q || String(o.id || '').toLowerCase().includes(ql) || String(o.name || '').toLowerCase().includes(ql)) out.push({r, o});
     if(out.length >= 20) break; } if(out.length >= 20) break; }
   if(!out.length) return '<div class="muted">找不到符合的訂單</div>';
-  return out.map(({r, o}) => `<div class="item" data-hr="${esc(r.id)}" data-hs="${o.slot}"><div class="main"><div class="t" style="font-size:15px">第 ${r.no} 波・${o.slot} 號籃・${esc(o.name)}</div>
+  return out.map(({r, o}) => `<div class="item" data-hr="${esc(r.id)}" data-hs="${o.slot}"><div class="main"><div class="t" style="font-size:15px">第 ${r.no} 波・${o.slot} 號籃${nmD(o.name)}</div>
     <div class="s">單序 ${o.seq}・${esc(o.id)}${isCancel(r, o.slot) ? '・<span class="pill warn">取消</span>' : ''}</div></div></div>`).join('');
 }
 function bindBig(app, focusQ){
@@ -1365,9 +1367,9 @@ function renderRound(app, r){
       + (tally.size ? `<p class="muted" style="margin:0 0 8px">檢查人員：${[...tally].map(([n, k]) => `${esc(n)} ${k} 籃`).join('、')}</p>` : '')
       + `<button class="btn sec" id="findBtn" style="margin-bottom:10px">🔍 找籃子（不知道這籃是誰的）</button>`
       + (iss.length ? `<div class="card" style="border-color:var(--warn)"><b style="color:var(--warn)">有問題的籃子</b>${iss.map(o => { const x = issueOf(r, o.slot);
-          return `<div class="item" data-cs="${o.slot}" style="margin-top:6px"><div class="main"><div class="t">${o.slot} 號籃・${esc(o.name)}</div><div class="s">${esc(ISSUE[x.type] || x.type)}${x.note ? '：' + esc(x.note) : ''}・${esc(x.byName || x.by)} ${fmtTime(x.at)}</div></div></div>`; }).join('')}</div>` : '')
+          return `<div class="item" data-cs="${o.slot}" style="margin-top:6px"><div class="main"><div class="t">${o.slot} 號籃${nmD(o.name)}</div><div class="s">${esc(ISSUE[x.type] || x.type)}${x.note ? '：' + esc(x.note) : ''}・${esc(x.byName || x.by)} ${fmtTime(x.at)}</div></div></div>`; }).join('')}</div>` : '')
       + (solvedX.length ? `<div class="card"><b>保留／例外放行／確定取消</b>${solvedX.map(o => { const v = solvedOf(r, o.slot);
-          return `<div class="item" data-cs="${o.slot}" style="margin-top:6px"><div class="main"><div class="t">${o.slot} 號籃・${esc(o.name)}・<span class="pill ${v.outcome === 'pass' ? 'ok' : v.outcome === 'void' ? 'warn' : ''}">${esc(OUTCOME[v.outcome])}</span></div><div class="s">${esc(v.note || '')}・${esc(v.byName || v.by)} ${fmtTime(v.at)}</div></div></div>`; }).join('')}</div>` : '')
+          return `<div class="item" data-cs="${o.slot}" style="margin-top:6px"><div class="main"><div class="t">${o.slot} 號籃${nmD(o.name)} <span class="pill ${v.outcome === 'pass' ? 'ok' : v.outcome === 'void' ? 'warn' : ''}">${esc(OUTCOME[v.outcome])}</span></div><div class="s">${esc(v.note || '')}・${esc(v.byName || v.by)} ${fmtTime(v.at)}</div></div></div>`; }).join('')}</div>` : '')
       + `<p class="muted" style="margin:0 0 8px">灰色＝還沒檢查、黃色＝檢查到一半、綠色＝可包裝、紅色＝有問題、深灰＝保留不出貨。點籃子開始核對。</p>`
       + gridHtml(r, slot => {
         const o = r.orders.find(x => x.slot === slot); if(!o) return {cls:'empty', q:''};
@@ -1452,7 +1454,7 @@ function slotHeader(r, o, big){
   const f = flagOf(r, o.slot);
   return `<div class="sticky"><div class="row" style="align-items:baseline"><div class="big" style="font-size:40px;flex:none">${o.slot} 號籃</div><div class="muted">${posText(o.slot)}</div></div>
       ${big ? `<div class="who"><button class="findmini" id="findBtn" type="button" aria-label="找籃子" title="找籃子（不知道這籃是誰的）">🔍</button><div class="nm">${esc(o.name)}</div><div>訂單 <b>${esc(o.id)}</b></div><div>單序 <b>${o.seq}</b>・末三碼 <b>${esc(o.p3)}</b>${shipO(r, o) ? '・' + (mixedShip(r) ? `<span class="shipbig">${esc(shipO(r, o))}</span>` : esc(shipO(r, o))) : ''}</div></div>`
-        : `<div class="muted">單序 ${o.seq}・${esc(o.name)}（末三碼 ${esc(o.p3)}）・${esc(o.id)}${mixedShip(r) && shipO(r, o) ? `・<span class="shipbig">${esc(shipO(r, o))}</span>` : ''}</div>`}
+        : `<div class="muted">單序 ${o.seq}${nmD(o.name)}（末三碼 ${esc(o.p3)}）・${esc(o.id)}${mixedShip(r) && shipO(r, o) ? `・<span class="shipbig">${esc(shipO(r, o))}</span>` : ''}</div>`}
       ${o.cod ? `<div class="banner cod">貨到付款 ${esc(o.cod)}</div>` : ''}
       ${o.note ? `<div class="banner note">備註：${esc(o.note)}</div>` : ''}</div>
     ${isCancel(r, o.slot) ? `<div class="banner cancel">已取消，不要放，已放的退回上架</div>` : ''}
@@ -1614,7 +1616,7 @@ function openFindSheet(){
       ${C.size ? `<button class="btn ghost small" id="fclear" style="margin-top:6px">清除商品選擇</button>` : ''}
       <div class="muted" style="margin:12px 0 6px">${v || C.size ? `找到 ${hits.length} 籃${C.size ? `（完全符合 ${hits.filter(h => h.exact).length}）` : ''}，已檢查過的排在最後` : '輸入或點選商品後會列出候選籃子'}</div>
       <div class="list">${hits.slice(0, 40).map((h, i) => `<div class="item ${h.b.done && !h.b.issue ? 'done' : ''}" data-h="${i}"><div class="main">
-        <div class="t">${F.scope === 'task' ? `第 ${h.r.no} 波 ` : ''}${h.o.slot} 號籃・${esc(h.o.name)}</div>
+        <div class="t">${F.scope === 'task' ? `第 ${h.r.no} 波 ` : ''}${h.o.slot} 號籃${nmD(h.o.name)}</div>
         <div class="s">單序 ${h.o.seq}・${esc(h.o.id)}・末三碼 ${esc(h.o.p3)}${shipO(h.r, h.o) ? '・' + esc(shipO(h.r, h.o)) : ''}</div>
         <div class="s">${h.o.items.map(it => itemTxt(it) + '×' + esc(it.qty)).join('、')}</div>
         <div class="s">${C.size ? `<span class="pill ${h.exact ? 'ok' : ''}">${h.exact ? '完全符合' : '還有其他商品'}</span> ` : ''}${h.b.issue ? '<span class="pill warn">有問題</span>' : h.b.hold ? '<span class="pill">保留不出貨</span>' : h.b.pass ? '<span class="pill ok">例外放行</span>' : h.b.done ? '<span class="pill">已檢查</span>' : h.b.c ? `<span class="pill pri">檢查中 ${h.b.c}/${h.b.n}</span>` : ''}</div></div></div>`).join('')}</div>`;
@@ -2133,7 +2135,7 @@ function openFlagSheet(){
       if(String(o.id).toLowerCase().includes(v) || String(o.name).toLowerCase().includes(v) || o.p3 === v || String(o.seq) === v) hits.push({r, o});
     }));
     $('#hits').innerHTML = hits.slice(0, 30).map(({r, o}, i) => { const f = flagOf(r, o.slot);
-      return `<div class="card" style="margin:0"><div><b>第 ${r.no} 波 ${o.slot} 號籃</b>・單序 ${o.seq}・${esc(o.name)}（${esc(o.p3)}）</div>
+      return `<div class="card" style="margin:0"><div><b>第 ${r.no} 波 ${o.slot} 號籃</b>・單序 ${o.seq}${nmD(o.name)}（${esc(o.p3)}）</div>
         <div class="muted">${esc(o.id)}・${o.items.map(it => itemTxt(it) + '×' + esc(it.qty)).join('、')}</div>
         ${f ? `<div style="margin:4px 0"><span class="pill ${f.type === 'cancel' ? 'warn' : 'pri'}">${f.type === 'cancel' ? '已取消' : '優先'}</span> <span class="muted">${esc(f.byName || f.by)} ${fmtTime(f.at)}</span></div>` : ''}
         <div class="row" style="margin-top:8px">
