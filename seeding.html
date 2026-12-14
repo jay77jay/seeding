@@ -215,7 +215,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      entries{ 亂碼id: {ship（超商｜蝦皮｜宅配）,items{包材代碼:數量},by,byName,at,editedBy?,editedAt?} }、registeredBy/ByName/At。
      任務 pack＝{n（外包裝數）,short（還差幾單）,reg（已登記）,at} 給清單顯示「包材未填」。pack_settings/config.registrars[]：登記人名單（只有 Hub 超級管理員能改）
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-09-1';
+const SEED_VERSION = '2026-12-14-1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -761,7 +761,8 @@ const fmtDay = d => d ? `${d.slice(4, 6)}/${d.slice(6, 8)}` : '';
 function renderTasks(app){
   setHeader('播種任務', false);
   const mine = S.tasks.filter(t => taskAccess(t) === 'ok');
-  const open = mine.filter(t => S.showClosed || (t.status !== 'closed' && !pastDone(t))).sort((a,b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const isDoneT = t => t.status === 'closed' || !!t.doneDay;   // v2026-12-14-1 已完成／已結束的排到下面
+  const open = mine.filter(t => S.showClosed || (t.status !== 'closed' && !pastDone(t))).sort((a,b) => isDoneT(a) - isDoneT(b) || (b.createdAt || 0) - (a.createdAt || 0));
   const nBig = open.filter(isBig).length, tab = nBig ? S.listTab : 'daily';
   const list = open.filter(t => isBig(t) === (tab === 'big'));
   const nClosed = mine.filter(t => t.status === 'closed' || pastDone(t)).length;
