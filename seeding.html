@@ -219,7 +219,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-14-3 工序改成搜尋；常用工序（☆）釘到「② 包材」那排直接點。pack_proc_pins/{ERP 客戶 cid}＝{names[]（ERP 工序名）,updatedAt,updatedBy}，
      同一個客戶大家共用；用 arrayUnion／arrayRemove，兩人同時加不會互蓋（預設規則：Hub 名單內員工可讀寫）。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-14-3';
+const SEED_VERSION = '2026-12-14-4';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -1815,7 +1815,7 @@ const PACK_ITEMS = [
   ['bub', '一般氣泡紙', 'bub'], ['bubS', '強力氣泡紙', 'bub'], ['bubCol', '氣泡柱', 'bub', '', '', 0, '加工-強力氣泡紙(氣泡柱)'], ['bubOwn', '廠商自備氣泡袋', 'bub', '', '', 1],
 ].map(([k, label, g, size, only, free, erp]) => ({k, label, g, size: size || '', only: only || '', free: !!free, erp: erp || '', outer: g !== 'bub'}));
 const PI = Object.fromEntries(PACK_ITEMS.map(x => [x.k, x]));
-const PACK_GROUPS = [['bag', '破壞袋'], ['box', '紙箱'], ['other', '原箱／自備箱'], ['bub', '氣泡'], ['proc', '⚙️ 工序']];
+const PACK_GROUPS = [['bag', '破壞袋'], ['box', '紙箱'], ['other', '原箱／廠商自備包材'], ['bub', '氣泡'], ['proc', '⚙️ 工序']];
 const packOk = (it, ch) => !it || !it.only || (it.only === 'home' ? ch === '宅配' : ch !== '宅配');
 const isProcK = k => String(k).startsWith('p:');
 const packLabel = k => isProcK(k) ? k.slice(2) : (PI[k] || {label: k}).label;
