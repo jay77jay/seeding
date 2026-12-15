@@ -219,7 +219,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-14-3 工序改成搜尋；常用工序（☆）釘到「② 包材」那排直接點。pack_proc_pins/{ERP 客戶 cid}＝{names[]（ERP 工序名）,updatedAt,updatedBy}，
      同一個客戶大家共用；用 arrayUnion／arrayRemove，兩人同時加不會互蓋（預設規則：Hub 名單內員工可讀寫）。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-14-7';
+const SEED_VERSION = '2026-12-15-1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -368,7 +368,8 @@ function fireApi(){
     watchPackOpen(cb){ return db.collection('pack_records').where('status', '==', 'open').onSnapshot(qs => cb(qs.docs.map(d => d.data())), e => toast('讀取包材待登記失敗：' + e.message, 5000)); },
     async getPackSettings(){ const d = await db.collection('pack_settings').doc('config').get(); return d.exists ? d.data() : {}; },
     // ERP 客戶與工序（v2026-12-14-2，只讀）：customers.wh 是倉庫文件 ID，要先用 warehouses 換
-    async erpCusts(whName){ const ws = await db.collection('warehouses').get(), w = ws.docs.find(d => d.data().name === whName); if(!w) return [];
+    // v2026-12-15-1：只讀這個倉庫那一筆（不讀整個 warehouses 集合）
+    async erpCusts(whName){ const ws = await db.collection('warehouses').where('name', '==', whName).limit(1).get(), w = ws.docs[0]; if(!w) return [];
       const qs = await db.collection('customers').where('wh', '==', w.id).get(); return qs.docs.map(d => ({id: d.id, name: d.data().name || d.id})); },
     async erpProcs(cid){ const qs = await db.collection('customers').doc(cid).collection('processes').get(); return qs.docs.map(d => ({id: d.id, ...d.data()})); },
     async getProcPins(cid){ const d = await db.collection('pack_proc_pins').doc(cid).get(); return (d.exists && d.data().names) || []; },
