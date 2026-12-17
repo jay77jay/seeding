@@ -219,7 +219,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-14-3 工序改成搜尋；常用工序（☆）釘到「② 包材」那排直接點。pack_proc_pins/{ERP 客戶 cid}＝{names[]（ERP 工序名）,updatedAt,updatedBy}，
      同一個客戶大家共用；用 arrayUnion／arrayRemove，兩人同時加不會互蓋（預設規則：Hub 名單內員工可讀寫）。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-17-2';
+const SEED_VERSION = '2026-12-17-3';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -490,7 +490,7 @@ function demoApi(){
 }
 
 /* ================= 狀態與工具 ================= */
-const S = {pack: null, packId: null, packFrom: '', unsubPack: null, unsubPacks: null, packs: [], pf: null, alerted: new Set(), tasksSince: 0, batches: [], bid: null, bq: '', ttab: {}, loc: {wh: null, unsub: null, base: new Map(), fix: new Map(), groups: []}, locFixAll: null, listTab: (() => { try{ return localStorage.getItem('seedListTab') || 'daily'; }catch(e){ return 'daily'; } })(), q:'', view:'login', taskId:null, task:null, rounds:[], rid:null, mode:'pick', itemKey:null, slot:null, showClosed:false, unsub:null, unsubTasks:null, tasks:[], warned:{}};
+const S = {packTab: (() => { try{ return localStorage.getItem('seedPackTab') || 'daily'; }catch(e){ return 'daily'; } })(), pack: null, packId: null, packFrom: '', unsubPack: null, unsubPacks: null, packs: [], pf: null, alerted: new Set(), tasksSince: 0, batches: [], bid: null, bq: '', ttab: {}, loc: {wh: null, unsub: null, base: new Map(), fix: new Map(), groups: []}, locFixAll: null, listTab: (() => { try{ return localStorage.getItem('seedListTab') || 'daily'; }catch(e){ return 'daily'; } })(), q:'', view:'login', taskId:null, task:null, rounds:[], rid:null, mode:'pick', itemKey:null, slot:null, showClosed:false, unsub:null, unsubTasks:null, tasks:[], warned:{}};
 const round = () => S.rounds.find(r => r.id === S.rid);
 const faceOf = slot => slot <= PER_FACE ? 'A' : 'B';
 const pkey = (slot, k) => `${slot}_${k}`;
@@ -747,12 +747,13 @@ function autoCloseDone(ts){
     api.updateTask(t.id, {status: 'closed', autoClosedAt: Date.now()}).catch(() => { delete S.warned['close_' + t.id]; });
   });
 }
-/* 已自動結束的完成任務：刪除前先問發布者／管理員要不要下載人員統計 */
+/* 已自動結束的完成任務：刪除前先問發布者／管理員要不要下載人員統計
+   v2026-12-17-3 大型專案不問刪除，只隱藏（勾「顯示已結束的任務」還看得到，要刪再從任務裡手動刪） */
 const snoozeKey = id => 'seedDelSnooze_' + id;
 const snoozed = id => { try{ return localStorage.getItem(snoozeKey(id)) === todayTW(); }catch(e){ return false; } };
 function askCleanup(){
   if(S.view !== 'tasks' || !me || !$('#modal').hidden || S.cleaning) return;
-  const t = S.tasks.find(x => x.status === 'closed' && pastDone(x) && (x.createdBy === me.email || me.admin) && !snoozed(x.id) && !S.warned['del_' + x.id]);
+  const t = S.tasks.find(x => x.status === 'closed' && pastDone(x) && !isBig(x) && (x.createdBy === me.email || me.admin) && !snoozed(x.id) && !S.warned['del_' + x.id]);
   if(!t) return;
   S.warned['del_' + t.id] = 1;
   const m = $('#modal'), sh = $('#sheet'); m.hidden = false;
@@ -1909,18 +1910,26 @@ function openPacks(){
   if(!S.unsubPacks) S.unsubPacks = api.watchPackOpen(xs => { S.packs = xs; if(S.view === 'packs') render(); });
   render(); window.scrollTo(0, 0);
 }
+/* v2026-12-17-3 待登記分日常／大型專案：存包材時記 big；更早的紀錄看任務還在不在清單上，找不到就當日常 */
+function packIsBig(d){
+  if(d.big !== undefined) return !!d.big;
+  const t = S.tasks.find(x => x.id === d.taskId); return t ? isBig(t) : false;
+}
 function renderPacks(app){
   setHeader('包材待登記', true);
-  const xs = [...S.packs].filter(d => packEntries(d).length).sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
+  const all = [...S.packs].filter(d => packEntries(d).length).sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
+  const nBig = all.filter(packIsBig).length, tab = S.packTab === 'big' && nBig ? 'big' : 'daily', xs = all.filter(d => packIsBig(d) === (tab === 'big'));
   app.innerHTML = `<div class="card muted">同仁存過包材、還沒按「已登記 ERP」的任務都在這裡（任務刪掉了也會留著）。點進去照清單登記到 ERP 工序計費，登記完按「已登記 ERP」。</div>
+    <div class="seg"><button data-pt="daily" class="${tab === 'daily' ? 'on' : ''}">日常出貨（${all.length - nBig}）</button><button data-pt="big" class="${tab === 'big' ? 'on' : ''}">大型專案（${nBig}）</button></div>
     <div class="list">${xs.map(d => { const exp = d.expected || {}, T = packTotals(d), n = PACK_CH.reduce((a, c) => a + T[c].outer, 0), en = PACK_CH.reduce((a, c) => a + (exp[c] || 0), 0);
       return `<div class="item" data-pk="${esc(d.taskId)}"><div class="main"><div class="t">${esc(d.taskName || d.taskId)}</div>
         <div class="s">${[d.project, d.wh].filter(Boolean).map(esc).join('・')}・最後更新 ${fmtTime(d.updatedAt || 0)}</div>
         <div class="s">外包裝 ${n} 個 / 應 ${en} 單・${packEntries(d).length} 筆紀錄</div></div>
-        ${packShortN(d, exp) ? `<span class="pill warn">${esc(packShortText(d, exp))}</span>` : '<span class="pill ok">已填完</span>'}</div>`; }).join('') || '<div class="card muted">目前沒有待登記的包材紀錄。</div>'}</div>
+        ${packShortN(d, exp) ? `<span class="pill warn">${esc(packShortText(d, exp))}</span>` : '<span class="pill ok">已填完</span>'}</div>`; }).join('') || `<div class="card muted">目前沒有待登記的${tab === 'big' ? '大型專案' : '日常出貨'}包材紀錄。</div>`}</div>
     ${me.admin ? `<div class="card" style="margin-top:14px"><b>登記人名單</b><p class="muted" style="margin:4px 0 8px">可以按「已登記 ERP」的人（Google 帳號，一行一個）。Hub 超級管理員本來就可以。只有超級管理員能改這份名單。</p>
       <textarea id="regList" rows="4" style="width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px">${esc((me.packRegs || []).join('\n'))}</textarea>
       <button class="btn sec" id="regSave" style="margin-top:8px">儲存名單</button></div>` : ''}`;
+  app.querySelectorAll('[data-pt]').forEach(b => b.onclick = () => { S.packTab = b.dataset.pt; try{ localStorage.setItem('seedPackTab', S.packTab); }catch(e){} render(); });
   app.querySelectorAll('[data-pk]').forEach(el => el.onclick = () => { S.packFrom = 'packs'; S.view = 'pack'; S.pf = null; watchPackOf(el.dataset.pk); render(); window.scrollTo(0, 0); });
   const rs = $('#regSave'); if(rs) rs.onclick = async () => {
     const list = [...new Set($('#regList').value.split(/[\s,，、;；]+/).map(x => x.trim().toLowerCase()).filter(Boolean))];
@@ -2077,7 +2086,7 @@ function drawPackForm(){
     const entry = old ? {ship: f.ch, items: {...f.items}, by: old.by, byName: old.byName, at: old.at, editedBy: me.email, editedByName: me.name, editedAt: Date.now()} : {ship: f.ch, items: {...f.items}, ...stamp()};
     const meta = {taskId: S.packId, updatedAt: Date.now()};
     const cid = packCid(f, S.pack); if(cid && Object.keys(f.items).some(isProcK)){ const c = (ERP.custs[packWh(S.pack)] || []).find(x => x.id === cid); meta.cid = cid; if(c) meta.cname = c.name; }
-    if(S.task && S.task.id === S.packId) Object.assign(meta, {taskName: S.task.name || '', project: S.task.project || '', wh: S.task.wh || '', expected: packExpected(S.rounds, S.batches)});
+    if(S.task && S.task.id === S.packId) Object.assign(meta, {taskName: S.task.name || '', project: S.task.project || '', wh: S.task.wh || '', big: isBig(S.task), expected: packExpected(S.rounds, S.batches)});
     try{ await api.savePackEntry(S.packId, meta, eid, entry); S.pf = null; toast(old ? '已儲存修改' : `已存：${f.ch} ${packItemsTxt(entry.items)}`, 3000); buzz(); drawPackForm(); }
     catch(err){ toast('儲存失敗：' + err.message, 5000); e.target.disabled = false; }
   };
