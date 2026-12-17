@@ -219,7 +219,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-14-3 工序改成搜尋；常用工序（☆）釘到「② 包材」那排直接點。pack_proc_pins/{ERP 客戶 cid}＝{names[]（ERP 工序名）,updatedAt,updatedBy}，
      同一個客戶大家共用；用 arrayUnion／arrayRemove，兩人同時加不會互蓋（預設規則：Hub 名單內員工可讀寫）。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-17-1';
+const SEED_VERSION = '2026-12-17-2';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -385,7 +385,7 @@ function demoApi(){
     orders: Array.from({length:n}, (_, i) => { const k = 1 + Math.floor(R()*3), s = new Set(); while(s.size < k) s.add(names[Math.floor(R()*names.length)]);
       return {slot:i+1, seq:seq0+i, id:'2026112500' + String(seq0+i).padStart(4,'0'), name:'測試' + (seq0+i), p3:String(100 + Math.floor(R()*900)), note: i % 7 === 3 ? '不要放發票' : '', ...(i % 9 === 1 ? {cod: '$1,895'} : {}),
         items:[...s].map((nm, k2) => ({k:k2, name:nm, sku:'SKU-' + names.indexOf(nm), qty: R() < .8 ? 1 : 2, ...(i % 6 === 2 && k2 === 0 ? {note: '禮盒包裝'} : {})}))}; })});
-  const task = {id:'demo', name:'測試任務 1125', project:'測試專案', wh:'汐止倉', ships:['7-11','全家'], createdBy:'me@test', assignees:['me@test'], members:['me@test'], assigneeNames:{'me@test':'測試員'}, status:'open', createdAt:Date.now(), rounds:2, orders:73, batches:3, batchOrders:30};
+  const task = {id:'demo', name:'測試任務 1125', project:'測試專案', wh:'汐止倉', ships:['7-11','全家'], createdBy:'me@test', assignees:['me@test'], members:['me@test'], assigneeNames:{'me@test':'測試員'}, status:'open', createdAt:Date.now(), rounds:2, orders:73, batches:3, batchOrders:30, stash:[{seq:836, name:'王小明', ship:'7-11', note:'示範：追加批舊件'}]};
   const rounds = [mkRound(1, 50, 31, '7-11'), mkRound(2, 23, 81, '全家')];
   // 批次（單序 1～30，在散單前面）：A1 已完成、A2 處理中、B1 未開始；?demo=1&bonly=1 只有批次
   const mkBatch = (no, code, items, seq0, n) => ({id: 'b' + String(no).padStart(3, '0'), kind: 'batch', no, code, group: code[0], seqFrom: seq0, seqTo: seq0 + n - 1, n, ship: '7-11', ships: ['7-11'],
@@ -920,6 +920,7 @@ function renderTask(app){
            <div class="muted">${fmtN(bNd)} / ${fmtN(bN)} 單・批次照單序直接包，不進播種籃；點進去看單序清單，按「開始」「完成」。</div>`
         : `<div class="stages">${[['撿貨', pkn, pkt], ['播種', put, tot], ['檢查', ck, ckt]].map(([l, a, b]) =>
         `<span>${l}</span><div class="bar"><i style="width:${b ? a / b * 100 : 0}%${l === '檢查' ? ';background:var(--steel)' : ''}"></i></div><span class="n">${b ? Math.round(a / b * 100) : 0}%</span>`).join('')}</div>`}</div>
+    ${stashCard(t)}
     ${me.guest ? '' : packTaskBtn()}
     ${tab === 'batch' ? batchOverview() : big ? bigOverview(t) : `<div class="list">${S.rounds.map(waveCard).join('')}</div>`}`;
   if(tab !== 'batch' && big) bindBig(app, focusQ);
@@ -929,6 +930,13 @@ function renderTask(app){
   if(!me.guest) $('#taskMore').onclick = () => taskMenu(t);
   const pb = $('#packBtn'); if(pb) pb.onclick = () => openPackOfTask();
   const px = $('#packRemindX'); if(px) px.onclick = e => { e.stopPropagation(); try{ localStorage.setItem('seedPackRemind_' + t.id, '1'); }catch(err){} render(); };
+}
+/* 暫存區取件（v2026-12-17-2）：order-batcher v1.89 追加批的舊件——第一次出貨時已經包好、貼了「資料不齊」貼紙放暫存區，
+   這次只換新託運單：不進播種籃、不用撿貨。任務文件 stash:[{seq, name, ship, note}] */
+function stashCard(t){
+  const L = t.stash || []; if(!L.length) return '';
+  return `<div class="banner note" style="margin:0 0 10px"><b>📦 暫存區取件 ${L.length} 包（不用撿貨）</b><br>到暫存區找貼著「資料不齊」貼紙、單序如下的包裹，新託運單<b>直接貼上蓋過</b>舊貼紙：
+    <ul style="margin:6px 0 0;padding-left:20px">${L.map(x => `<li>第 <b>${esc(x.seq)}</b> 單　${esc(x.name || '')}${x.ship ? `　${esc(x.ship)}` : ''}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}</li>`).join('')}</ul></div>`;
 }
 /* ================= 批次（v2026-12-03-2）=================
    order-batcher v1.52 起，批次區的每一批（A1、A2…）也發布到任務裡（rounds 子集合 kind:'batch'）。
