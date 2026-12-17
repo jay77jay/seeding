@@ -219,7 +219,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-14-3 工序改成搜尋；常用工序（☆）釘到「② 包材」那排直接點。pack_proc_pins/{ERP 客戶 cid}＝{names[]（ERP 工序名）,updatedAt,updatedBy}，
      同一個客戶大家共用；用 arrayUnion／arrayRemove，兩人同時加不會互蓋（預設規則：Hub 名單內員工可讀寫）。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-15-1';
+const SEED_VERSION = '2026-12-17-1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -481,9 +481,10 @@ function demoApi(){
     async getPackSettings(){ return {...packSettings}; },
     async getProcPins(cid){ return [...(demoPins[cid] || [])]; },
     async pinProc(cid, name, on){ const a = demoPins[cid] = demoPins[cid] || []; if(on && !a.includes(name)) a.push(name); if(!on && a.includes(name)) a.splice(a.indexOf(name), 1); },
-    async erpCusts(){ return [{id: 'c1', name: '測試專案'}, {id: 'c2', name: '暮雨'}, {id: 'c3', name: '家物市'}, {id: 'c4', name: '極勁'}]; },
+    async erpCusts(){ return [{id: 'c1', name: '測試專案'}, {id: 'c2', name: '暮雨'}, {id: 'c3', name: '家物市'}, {id: 'c4', name: '極勁'}, {id: 'c5', name: '辣太后'}]; },
     async erpProcs(cid){ return [['訂單處理費', '服務費'], ['破壞袋-4元', '耗材'], ['俬儲紙箱[M](46-60)', '耗材'], ['寄件處理[超商](小)(<60)', '服務費'], ['強力氣泡紙', '耗材'], ['紙板', '耗材'],
-      ['品檢QC(15-20秒)', '加工'], ['貼標放DM', '加工'], ['剪標', '加工'], ['換袋', '加工']].map(([name, category], i) => ({id: cid + i, name, category, order: i})); },
+      ['品檢QC(15-20秒)', '加工'], ['貼標放DM', '加工'], ['剪標', '加工'], ['換袋', '加工'],
+      ...(cid === 'c3' ? [['氣泡紙', '耗材'], ['加工-強力氣泡紙(氣泡柱)', '加工']] : cid === 'c5' ? [['氣泡紙小(1罐)', '耗材'], ['氣泡袋中(2~3罐)', '耗材'], ['氣泡袋大(4罐以上)', '耗材']] : [])].filter(([n]) => !(cid === 'c5' && n === '強力氣泡紙')).map(([name, category], i) => ({id: cid + i, name, category, order: i})); },
     async setPackSettings(patch){ packSettings = {...packSettings, ...patch}; },
   };
 }
@@ -1967,6 +1968,14 @@ function procItems(f, d){
   const ps = erpLoad('procs', cid, () => api.erpProcs(cid)); if(!ps) return null;
   return ps.filter(p => p.name && !PROC_SKIP.test(p.name)).sort((a, b) => (a.order ?? 999) - (b.order ?? 999)).map(p => ({k: 'p:' + p.name, label: p.name}));
 }
+/* 氣泡（v2026-12-17-1）：每家客戶在 ERP 的氣泡工序不一樣（辣太后：氣泡紙小(1罐)／氣泡袋中(2~3罐)／氣泡袋大(4罐以上)；家物市：氣泡柱…），
+   對到 ERP 客戶就直接列這家名稱含「氣泡」的工序（名稱照 ERP，登記照抄）；還沒對到客戶或這家沒有氣泡工序，才用通用的一般／強力氣泡紙。廠商自備氣泡袋（不收費）一律都有 */
+function erpBubItems(f, d){
+  const cid = packCidOk(f, d); if(!cid) return null;
+  const ps = erpLoad('procs', cid, () => api.erpProcs(cid)); if(!ps) return null;
+  return ps.filter(p => p.name && /氣泡/.test(p.name)).sort((a, b) => (a.order ?? 999) - (b.order ?? 999)).map(p => ({k: 'p:' + p.name, label: p.name}));
+}
+const BUB_BASIC = ['bub', 'bubS', 'bubOwn'];
 // 常用工序（v2026-12-14-3）：釘在「② 包材」那排
 function procPins(f, d){ const cid = packCidOk(f, d); if(!cid) return []; return (erpLoad('pins', cid, () => api.getProcPins(cid)) || []).map(n => ({k: 'p:' + n, label: n})); }
 // 搜尋結果只重畫下面那塊，打字時輸入框不會跳掉
@@ -2001,7 +2010,8 @@ function drawPackForm(){
       : me.viewer ? '<div class="banner info">👀 訪客只能看，不能填。</div>' : '';
     return;
   }
-  const f = packFormState(exp), its = f.g === 'proc' ? null : PACK_ITEMS.filter(it => it.g === f.g && packOk(it, f.ch));
+  const f = packFormState(exp), eb = f.g === 'bub' ? erpBubItems(f, d) : null;
+  const its = f.g === 'proc' ? null : f.g === 'bub' ? (eb && eb.length ? [...eb, PI.bubOwn] : BUB_BASIC.map(k => PI[k])) : PACK_ITEMS.filter(it => it.g === f.g && packOk(it, f.ch));
   { const wh = packWh(d); erpLoad('custs', wh, () => api.erpCusts(wh)); }   // 先讀客戶，常用工序才排得出來
   const pins = procPins(f, d);
   const pick = PI[f.pick] || (isProcK(f.pick) ? {k: f.pick, label: packLabel(f.pick)} : null);
@@ -2018,7 +2028,8 @@ function drawPackForm(){
       <div class="muted" style="margin-top:6px">這批有做的工序都要填，數量填整批做了幾次。名稱照 ERP，登記的同仁直接照抄。</div></div>` : ''}
     ${f.g && its ? `<div class="chips" style="margin:6px 0;padding:8px;background:var(--soft);border-radius:10px">${its.map((it, i) => `<button class="chip ${f.pick === it.k ? 'on' : ''}" data-pi2="${i}">${esc(it.label)}${f.items[it.k] ? ` <b>×${f.items[it.k]}</b>` : ''}</button>`).join('')}</div>
       ${f.g === 'other' ? `<div class="muted">${f.ch === '宅配' ? '原箱、廠商自備包材不收包材費。' : '原箱、廠商自備包材不收包材費，但超商／蝦皮要收寄件處理，請選大小。'}</div>` : ''}
-      ${f.g === 'box' && f.ch !== '宅配' ? '<div class="muted">特規A、B 比 XXL 大，超商／蝦皮寄不了，只有宅配能選。</div>' : ''}` : ''}
+      ${f.g === 'box' && f.ch !== '宅配' ? '<div class="muted">特規A、B 比 XXL 大，超商／蝦皮寄不了，只有宅配能選。</div>' : ''}
+      ${f.g === 'bub' ? (eb && eb.length ? `<div class="muted">這家客戶在 ERP 的氣泡工序（名稱照 ERP）。</div>` : eb ? '<div class="muted">這家客戶在 ERP 沒有氣泡工序，用通用選項。</div>' : `<div style="padding:8px;background:var(--soft);border-radius:10px">${procHead(f, d)}<div class="muted" style="margin-top:4px">對到 ERP 客戶後，會改成這家自己的氣泡工序（例如氣泡袋大小）。</div></div>`) : ''}` : ''}
     ${pick ? `<div class="row" style="margin:8px 0;gap:6px"><b style="flex:1 1 auto">${esc(pick.label)}</b>
       <button class="btn ghost small" id="pfMinus" style="flex:none;width:44px;font-size:20px">−</button>
       <input id="pfQ" type="number" inputmode="numeric" min="1" value="${f.q}" style="flex:none;width:70px;padding:8px;font-size:18px;text-align:center;border:1px solid var(--line);border-radius:8px">
