@@ -219,7 +219,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-14-3 工序改成搜尋；常用工序（☆）釘到「② 包材」那排直接點。pack_proc_pins/{ERP 客戶 cid}＝{names[]（ERP 工序名）,updatedAt,updatedBy}，
      同一個客戶大家共用；用 arrayUnion／arrayRemove，兩人同時加不會互蓋（預設規則：Hub 名單內員工可讀寫）。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-17-3';
+const SEED_VERSION = '2026-12-20-1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -734,9 +734,20 @@ function openTasks(){
   if(S.pendingWh && me.warehouses.includes(S.pendingWh) && S.pendingWh !== me.wh) setWh(S.pendingWh, false);
   S.pendingWh = null;
   const u = new URL(location.href); u.searchParams.delete('task'); history.replaceState(null, '', u);
-  if(!S.unsubTasks){ S.tasksSince = Date.now() - 3000; S.unsubTasks = api.watchTasks(ts => { newTaskAlert(ts); S.tasks = ts; autoCloseDone(ts); if(S.view === 'tasks'){ render(); askCleanup(); } }); }
+  ensureTasksWatch();
   render(); askCleanup();
 }
+/* v2026-12-20-1 任務清單的監聽抽出來：用網址直接打開任務時也要有清單（同專案還有別的任務沒做完的提醒要用） */
+function ensureTasksWatch(){
+  if(S.unsubTasks || !me || me.guest) return;
+  S.tasksSince = Date.now() - 3000; S.unsubTasks = api.watchTasks(ts => { newTaskAlert(ts); S.tasks = ts; autoCloseDone(ts); if(S.view === 'tasks'){ render(); askCleanup(); } else if(S.view === 'task') render(); });
+}
+/* v2026-12-20-1 分輪出貨（order-batcher v2.11 起寫 round）：第幾輪；舊任務從名稱的「第N輪」抓，沒有就是 0（不是分輪） */
+const roundOf = t => !t ? 0 : t.round > 0 ? Number(t.round) : Number((String(t.name || '').match(/第\s*(\d+)\s*輪/) || [])[1] || 0);
+const roundTag = t => roundOf(t) ? `<span class="pill pri">第 ${roundOf(t)} 輪</span>` : '';
+/* 同一個專案、同一個倉，還沒做完的其他任務：每個任務的散單都從 1 號籃開始，同時播種會撞籃號。只用清單已有的資料，不多讀資料庫 */
+const sameProjectOpen = t => !t || !t.project ? [] : S.tasks.filter(x => x.id !== t.id && x.project === t.project && (x.wh || '') === (t.wh || '') && x.status !== 'closed' && !x.doneDay && !x.deleted)
+  .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
 /* 完成的任務：完成那天之後自動結束（隱藏）。誰打開清單都會幫忙寫，寫失敗就下次再試 */
 const pastDone = t => !!t.doneDay && t.doneDay < todayTW();
 function autoCloseDone(ts){
@@ -801,7 +812,7 @@ function renderTasks(app){
     <div class="list">${list.map(t => { const asg = (t.assignees || []).includes(me.email), ships = taskShips(t, []);
       return `
       <div class="item ${t.status === 'closed' || t.doneDay ? 'done' : ''}" data-id="${esc(t.id)}">
-        <div class="main"><div class="t">${esc(t.name)}</div>
+        <div class="main"><div class="t">${esc(t.name)} ${roundTag(t)}</div>
         <div class="s">${t.wh ? esc(t.wh) + '・' : ''}${ships.length ? esc(ships.join('、')) + '・' : ''}${t.rounds || !t.batches ? `${t.rounds || 0} 波・${t.orders || 0} 單` : ''}${t.batches ? `${t.rounds ? '・' : ''}批次 ${t.batches} 批 ${t.batchOrders || 0} 單` : ''}</div>
         <div class="s">${fmtTime(t.createdAt || 0)} 由 ${esc(t.createdByName || t.createdBy)} 發布</div>
         ${asg || packBadge(t) ? `<div class="s">${asg ? '<span class="pill pri">指派給你</span> ' : ''}${packBadge(t)}</div>` : ''}</div>
@@ -869,6 +880,7 @@ function openTask(id){
   const u = new URL(location.href); u.searchParams.set('task', id); history.replaceState(null, '', u);
   if(S.unsub) S.unsub();
   stopPack(); if(!me.guest) watchPackOf(id);   // 臨時人員不填包材（規則也讀不到）
+  ensureTasksWatch();   // v2026-12-20-1
   let joined = false;
   render();   // 先顯示「讀取中」；示範模式的監聽會同步回呼，放後面會蓋掉「別的倉」提示
   S.unsub = api.watchTask(id, (t, rs) => {
@@ -905,11 +917,13 @@ function renderTask(app){
   const bw = S.batches.map(bState), bDone = bw.filter(w => w.dn).length, bBad = bw.filter(w => w.key === 'bad').length, bDoing = bw.filter(w => w.key === 'doing').length;
   const bN = S.batches.reduce((a, b) => a + (b.n || 0), 0), bNd = S.batches.reduce((a, b, i) => a + (bw[i].dn ? b.n || 0 : 0), 0);
   const focusQ = document.activeElement && document.activeElement.id === 'tq';   // 資料更新會重畫，打字中的搜尋框要保留游標
+  const peers = allDone || t.status === 'closed' ? [] : sameProjectOpen(t);   // v2026-12-20-1
   app.innerHTML = `
+    ${peers.length ? `<div class="banner pri" id="rackWarn">⚠️ 同專案還有 ${peers.map(x => `「${esc(x.name)}」`).join('')}沒做完。每個任務的籃號都從 1 號開始，請用不同的層架，或等那邊清空再開始。</div>` : ''}
     ${allDone && t.status !== 'closed' ? '<div class="banner ok">這個任務全部檢查完成 🎉 明天會自動結束並從清單隱藏；刪除前會詢問發布者是否下載人員統計。</div>' : ''}
     ${allDone && !me.guest && !me.viewer && packNeedsFill(S.pack) && !packRemindOff(t.id) ? `<div class="banner note" id="packRemind" style="margin:0 0 10px;position:relative;padding-right:40px">📦 記得填包材紀錄（${esc(packShortText(S.pack, packExpected(S.rounds, S.batches)))}）<button class="findmini" id="packRemindX" aria-label="關閉" style="width:32px;height:32px;font-size:15px;top:6px;right:6px">✕</button></div>` : ''}
     ${hasB && S.rounds.length ? `<div class="seg"><button data-tt="loose" class="${tab === 'loose' ? 'on' : ''}">散單（${S.rounds.length} 波）</button><button data-tt="batch" class="${tab === 'batch' ? 'on' : ''}">批次（${S.batches.length} 批）${bBad ? ' ⚠️' : ''}</button></div>` : ''}
-    <div class="card"><div class="row" style="align-items:flex-start"><div><div class="muted">${[t.project, t.wh, ships.join('、')].filter(Boolean).map(esc).join('・')}</div>
+    <div class="card"><div class="row" style="align-items:flex-start"><div><div class="muted">${[t.project, t.wh, ships.join('、')].filter(Boolean).map(esc).join('・')} ${roundTag(t)}</div>
         <div style="font-size:17px">${tab === 'batch'
           ? `批次完成 <b>${bDone}</b> / ${S.batches.length} 批${bDoing ? `・🔄 ${bDoing} 批處理中` : ''}${bBad ? `・<span class="pill warn">${bBad} 批有問題</span>` : ''}`
           : `完成 <b>${nDone}</b> / ${S.rounds.length} 波${flags ? `・<span class="pill warn">${flags} 筆異動</span>` : ''}${iss ? `・<span class="pill warn">${iss} 籃有問題</span>` : ''}${held ? `・<span class="pill">${held} 籃保留</span>` : ''}`}</div></div>
@@ -1332,7 +1346,7 @@ function roundHead(r){
     </div>`;
 }
 function renderRound(app, r){
-  setHeader(`第 ${r.no} 波`, true);
+  setHeader(roundOf(S.task) ? `第 ${roundOf(S.task)} 輪・第 ${r.no} 波` : `第 ${r.no} 波`, true);   // v2026-12-20-1
   const s = roundStat(r), c = checkStat(r);
   let body = '';
   if(S.mode === 'pick'){
@@ -1463,7 +1477,7 @@ function renderItem(app, r){
 
 function slotHeader(r, o, big){
   const f = flagOf(r, o.slot);
-  return `<div class="sticky"><div class="row" style="align-items:baseline"><div class="big" style="font-size:40px;flex:none">${o.slot} 號籃</div><div class="muted">${posText(o.slot)}</div></div>
+  return `<div class="sticky"><div class="row" style="align-items:baseline"><div class="big" style="font-size:40px;flex:none">${o.slot} 號籃</div>${roundTag(S.task)}<div class="muted">${posText(o.slot)}</div></div>
       ${big ? `<div class="who"><button class="findmini" id="findBtn" type="button" aria-label="找籃子" title="找籃子（不知道這籃是誰的）">🔍</button><div class="nm">${esc(o.name)}</div><div>訂單 <b>${esc(o.id)}</b></div><div>單序 <b>${o.seq}</b>・末三碼 <b>${esc(o.p3)}</b>${shipO(r, o) ? '・' + (mixedShip(r) ? `<span class="shipbig">${esc(shipO(r, o))}</span>` : esc(shipO(r, o))) : ''}</div></div>`
         : `<div class="muted">單序 ${o.seq}${nmD(o.name)}（末三碼 ${esc(o.p3)}）・${esc(o.id)}${mixedShip(r) && shipO(r, o) ? `・<span class="shipbig">${esc(shipO(r, o))}</span>` : ''}</div>`}
       ${o.cod ? `<div class="banner cod">貨到付款 ${esc(o.cod)}</div>` : ''}
@@ -2166,7 +2180,7 @@ function openFlagSheet(){
     $('#hits').innerHTML = hits.slice(0, 30).map(({r, o}, i) => { const f = flagOf(r, o.slot);
       return `<div class="card" style="margin:0"><div><b>第 ${r.no} 波 ${o.slot} 號籃</b>・單序 ${o.seq}${nmD(o.name)}（${esc(o.p3)}）</div>
         <div class="muted">${esc(o.id)}・${o.items.map(it => itemTxt(it) + '×' + esc(it.qty)).join('、')}</div>
-        ${f ? `<div style="margin:4px 0"><span class="pill ${f.type === 'cancel' ? 'warn' : 'pri'}">${f.type === 'cancel' ? '已取消' : '優先'}</span> <span class="muted">${esc(f.byName || f.by)} ${fmtTime(f.at)}</span></div>` : ''}
+        ${f ? `<div style="margin:4px 0"><span class="pill ${f.type === 'cancel' ? 'warn' : 'pri'}">${f.type === 'cancel' ? '已取消' : '優先'}</span> <span class="muted">${esc(f.byName || f.by)} ${fmtTime(f.at)}${f.note ? '・' + esc(f.note) : ''}</span></div>` : ''}
         <div class="row" style="margin-top:8px">
           <button class="btn danger small" data-i="${i}" data-t="cancel">取消</button>
           <button class="btn small" data-i="${i}" data-t="priority" style="background:var(--pri);color:#fff">優先</button>
