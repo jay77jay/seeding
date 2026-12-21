@@ -227,7 +227,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-21-1 撿貨／播種／檢查的勾只有本人能取消（老闆誤把同仁撿好的取消掉）；任務發布者和 Hub 管理員可以代為取消，要先確認，log 記 action:'markUndo'（of／ofName＝原本勾的人）。
      打勾改用 transaction（api.mark）：先查最新紀錄，別人已經勾了就保留對方的，不會蓋掉名字。這只是防誤點，firestore.rules 沒有鎖。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-21-1';
+const SEED_VERSION = '2026-12-21-2';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -1115,11 +1115,19 @@ function batchCard(b){
       ${w.cv ? (lc => `<div class="s">📍 已完成 ${w.cv.done}/${w.cv.L.length} 單${w.cv.gaps.length ? `・剩單序 ${esc(gapTxt(w.cv.gaps))}` : ''}<br>最後斷點：${esc(whoOf(lc))} 做到 ${esc(lc.to)}（${hhmm(lc.at)}）</div>`)(bCpLive(b).at(-1)) : ''}</div>
       <span class="pill ${w.cls}" style="flex:none">${esc(w.label)}</span></div>`;
 }
+// v2026-12-21-2 還沒做完的照組別排在上面；做完的移到最下面（問題沒處理完的排在已完成前面，免得漏掉）
 function batchOverview(){
-  const groups = new Map();
-  S.batches.forEach(b => { const g = b.group || String(b.code).replace(/\d+$/, ''); if(!groups.has(g)) groups.set(g, []); groups.get(g).push(b); });
-  return [...groups].map(([g, xs]) => `<div class="grp-h">${esc(g)} 組・${xs.length} 批・${fmtN(xs.reduce((a, b) => a + (b.n || 0), 0))} 單</div>
-    <div class="list">${xs.map(batchCard).join('')}</div>`).join('');
+  const groups = new Map(), doneBad = [], done = [], units = xs => fmtN(xs.reduce((a, b) => a + (b.n || 0), 0));
+  S.batches.forEach(b => {
+    const w = bState(b), g = b.group || String(b.code).replace(/\d+$/, '');
+    if(!groups.has(g)) groups.set(g, {all: 0, xs: []});
+    groups.get(g).all++;
+    (w.dn ? (w.iss ? doneBad : done) : groups.get(g).xs).push(b);
+  });
+  const sec = (title, xs) => xs.length ? `<div class="grp-h">${title}</div><div class="list">${xs.map(batchCard).join('')}</div>` : '';
+  return [...groups].map(([g, {all, xs}]) => sec(`${esc(g)} 組・${xs.length < all ? `還剩 ${xs.length} / ${all} 批` : `${all} 批`}・${units(xs)} 單`, xs)).join('')
+    + sec(`⚠️ 做完了，但還有問題沒處理・${doneBad.length} 批・${units(doneBad)} 單`, doneBad)
+    + sec(`✓ 已完成・${done.length} 批・${units(done)} 單`, done);
 }
 function openBatch(id){
   if(!S.batches.some(b => b.id === id)) return;
