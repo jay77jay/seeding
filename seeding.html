@@ -108,6 +108,12 @@ details.grp[open]>summary::before{content:'▾ ';}
 .banner.ok{background:var(--ok-bg);color:var(--ok)}
 .navrow{display:flex;gap:8px;margin-top:12px}
 .navrow .btn{flex:1}
+.navrow .btn.nx{flex:2;line-height:1.35;min-width:0}
+.nx .now{display:block;font-size:14px;font-weight:400;color:var(--ink,#1d2730);overflow-wrap:anywhere}
+.nx .now b{display:block;font-size:22px}
+.nx .go{display:block;margin-top:6px;padding-top:6px;border-top:1px solid var(--line)}
+.navrow .btn.nx:disabled{opacity:1}
+.nx:disabled .go{opacity:.45}
 input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:10px;font-size:17px;background:#fff}
 .modal{position:fixed;inset:0;background:rgba(20,28,36,.55);z-index:50;display:flex;align-items:flex-end;justify-content:center}
 .modal .sheet{background:var(--paper);width:100%;max-width:720px;max-height:88vh;overflow:auto;border-radius:16px 16px 0 0;padding:16px 14px calc(16px + env(safe-area-inset-bottom))}
@@ -218,8 +224,10 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      依任務 project 對 ERP customers（同倉）找客戶，對不到讓同仁選一次，存在 pack_records 的 cid／cname。只有按「工序」時才讀 ERP（warehouses、customers、processes）。
    v2026-12-14-3 工序改成搜尋；常用工序（☆）釘到「② 包材」那排直接點。pack_proc_pins/{ERP 客戶 cid}＝{names[]（ERP 工序名）,updatedAt,updatedBy}，
      同一個客戶大家共用；用 arrayUnion／arrayRemove，兩人同時加不會互蓋（預設規則：Hub 名單內員工可讀寫）。
+   v2026-12-21-1 撿貨／播種／檢查的勾只有本人能取消（老闆誤把同仁撿好的取消掉）；任務發布者和 Hub 管理員可以代為取消，要先確認，log 記 action:'markUndo'（of／ofName＝原本勾的人）。
+     打勾改用 transaction（api.mark）：先查最新紀錄，別人已經勾了就保留對方的，不會蓋掉名字。這只是防誤點，firestore.rules 沒有鎖。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-20-1';
+const SEED_VERSION = '2026-12-21-1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -238,9 +246,24 @@ const api = DEMO ? demoApi() : fireApi();
 const ALL_WH = ['松江倉','承德倉','信義倉','東門倉','汐止倉','南京倉','中和倉'];   // 訪客可以看任何倉（規則允許讀全部播種任務）
 /* v2026-11-30-11 訪客（me.viewer）只能看：所有寫入一律擋下（規則也會擋，這裡先擋免得畫面先變了又跳回） */
 const VIEWER_MSG = '訪客只能看，不能修改';
-['join', 'updateRound', 'updateTask', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setSettings', 'addLog', 'deleteTask', 'savePushSub', 'sendPush', 'savePackEntry', 'deletePackEntry', 'setPackStatus', 'setPackSettings'].forEach(k => {
+['join', 'updateRound', 'mark', 'updateTask', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setSettings', 'addLog', 'deleteTask', 'savePushSub', 'sendPush', 'savePackEntry', 'deletePackEntry', 'setPackStatus', 'setPackSettings'].forEach(k => {
   const f = api[k]; if(f) api[k] = (...a) => me && me.viewer ? Promise.reject(new Error(VIEWER_MSG)) : f(...a);
 });
+
+const OFFLINE_MSG = '目前沒有網路，這一筆沒有存到，連上網路後請再點一次';
+/* 打勾規則（v2026-12-21-1）：ops＝[{f:'picked'|'placed'|'checked', k, val（null＝取消）, expect（代為取消時，看到的那筆紀錄）}]
+   別人已經勾了 → 不改，回傳 {other: 對方的紀錄}；取消只能取消自己的，或跟 expect 同一筆的 */
+function applyMarks(doc, ops){
+  const w = {}, patch = {};
+  const res = ops.map(({f, k, val, expect}) => {
+    const m = w[f] = w[f] || {...(doc[f] || {})}, cur = m[k] || null, others = cur && cur.by && cur.by !== me.email;
+    if(others && !(!val && expect && expect.by === cur.by && expect.at === cur.at)) return {other: cur};
+    if(val ? cur : !cur) return {};
+    if(val) m[k] = val; else delete m[k];
+    patch[`${f}.${k}`] = val; return {};
+  });
+  return {patch, res};
+}
 
 function fireApi(){
   firebase.initializeApp({
@@ -311,6 +334,25 @@ function fireApi(){
     updateRound(taskId, rid, patch){
       const p = {}; for(const [k, v] of Object.entries(patch)) p[k] = v === null ? FV.delete() : v;
       return T(taskId).collection('rounds').doc(rid).update(p);
+    },
+    // 打勾／取消（撿貨、播種、檢查）：transaction 先讀最新的再決定，回傳每一筆的結果（applyMarks）
+    async mark(taskId, rid, ops){
+      if(navigator.onLine === false) throw new Error(OFFLINE_MSG);
+      const ref = T(taskId).collection('rounds').doc(rid);
+      for(let n = 0; ; n++){
+        try{
+          return await db.runTransaction(async tx => {
+            const d = await tx.get(ref); if(!d.exists) throw new Error('找不到這一波（任務可能已被刪除）');
+            const {patch, res} = applyMarks(d.data(), ops), p = {};
+            for(const [k, v] of Object.entries(patch)) p[k] = v === null ? FV.delete() : v;
+            if(Object.keys(p).length) tx.update(ref, p);
+            return res;
+          });
+        }catch(e){
+          if(['aborted', 'failed-precondition'].includes(e.code) && n < 2) continue;   // 很多人同時在點：再試
+          throw e.code === 'unavailable' ? new Error(OFFLINE_MSG) : e;
+        }
+      }
     },
     updateTask(taskId, patch){ return T(taskId).update(patch); },
     // ---- 商品位置（v2026-11-30-4）
@@ -437,6 +479,7 @@ function demoApi(){
     watchTask(id, cb){ const f = () => { const [t, rs] = pick(id); cb(t.deleted ? null : {...t}, rs.map(r => JSON.parse(JSON.stringify(r)))); }; subs.add(f); f(); return () => subs.delete(f); },
     async join(){},
     async updateRound(tid, rid, patch){ const r = pick(tid)[1].find(x => x.id === rid); for(const [k, v] of Object.entries(patch)) setPath(r, k, v); emit(); },
+    async mark(tid, rid, ops){ const r = pick(tid)[1].find(x => x.id === rid), {patch, res} = applyMarks(r, ops); for(const [k, v] of Object.entries(patch)) setPath(r, k, v); emit(); return res; },
     async updateTask(tid, patch){ if(!['demo', 'demobig'].includes(tid)) throw new Error('not-found'); const t = pick(tid)[0]; Object.entries(patch).forEach(([k, v]) => setPath(t, k, v)); emit(); },
     async addLog(){},
     async getRounds(tid){ return pick(tid)[1].map(r => JSON.parse(JSON.stringify(r))); },
@@ -494,6 +537,79 @@ const S = {packTab: (() => { try{ return localStorage.getItem('seedPackTab') || 
 const round = () => S.rounds.find(r => r.id === S.rid);
 const faceOf = slot => slot <= PER_FACE ? 'A' : 'B';
 const pkey = (slot, k) => `${slot}_${k}`;
+/* 打勾：畫面先變，背景存檔；同一波連續點的會合併成一次存（v2026-12-21-1） */
+const MARKS = new Map(), MARKQ = new Map();   // MARKS：還沒存完的勾，存檔中收到別人的更新時要疊回去
+function putMark(op, val){
+  const r = S.taskId === op.tid && S.rounds.find(x => x.id === op.rid); if(!r) return;
+  const m = r[op.f] = r[op.f] || {}; if(val) m[op.k] = val; else delete m[op.k];
+}
+function overlayMarks(){
+  MARKS.forEach(op => {
+    const r = S.taskId === op.tid && S.rounds.find(x => x.id === op.rid); if(!r) return;
+    const cur = (r[op.f] || {})[op.k] || null; if(cur !== op.val) op.prev = cur;
+    putMark(op, op.val);
+  });
+}
+function saveMark(r, f, k, val, expect){
+  const tid = S.taskId, id = [tid, r.id, f, k].join('|'), old = MARKS.get(id);
+  const op = {id, tid, rid: r.id, f, k, val, expect, prev: old ? old.prev : (r[f] || {})[k] || null};
+  MARKS.set(id, op); putMark(op, val); render();
+  return new Promise((ok, no) => {
+    op.ok = ok; op.no = no;
+    const qk = tid + '|' + r.id, q = MARKQ.get(qk) || {ops: [], busy: false}; MARKQ.set(qk, q);
+    q.ops.push(op); flushMarks(q);
+  });
+}
+async function flushMarks(q){
+  if(q.busy) return; q.busy = true;
+  while(q.ops.length){
+    const ops = q.ops.splice(0);
+    let res = null, err = null;
+    try{ res = await api.mark(ops[0].tid, ops[0].rid, ops); }catch(e){ err = e; }
+    let back = false;
+    ops.forEach((op, i) => {
+      if(MARKS.get(op.id) === op){
+        MARKS.delete(op.id);
+        if(err || res[i].other){ putMark(op, err ? op.prev : res[i].other); back = true; }
+      }
+      if(err) op.no(err); else op.ok(res[i]);
+    });
+    if(back) render();
+  }
+  q.busy = false;
+}
+const MARK_WORD = {picked: '撿好', placed: '放好', checked: '核對好'};
+const markWho = v => v.byName || v.by || '其他人';
+const canUndoOthers = () => !!(S.task && !me.viewer && (S.task.createdBy === me.email || me.admin));
+// 點一下：沒勾 → 打勾；自己勾的 → 取消；別人勾的 → 只有任務發布者、Hub 管理員能取消，而且要先確認
+function toggleMark(r, f, k, {val = {}, label = '', slot = 0, onDone} = {}){
+  if(me.viewer) return toast(VIEWER_MSG);
+  const cur = (r[f] || {})[k], fail = e => toast('儲存失敗：' + e.message, 5000);
+  const late = o => toast(`${markWho(o)} 已經先${MARK_WORD[f]}了，保留對方的紀錄`, 4000);
+  if(!cur){
+    buzz(30);
+    saveMark(r, f, k, {...stamp(), ...val}).then(x => x.other ? late(x.other) : onDone && onDone()).catch(fail);
+    return true;
+  }
+  if(!cur.by || cur.by === me.email){ buzz([20, 40, 20]); saveMark(r, f, k, null).then(x => x.other && late(x.other)).catch(fail); return; }
+  buzz([20, 40, 20]);
+  if(!canUndoOthers()) return toast(`${markWho(cur)} 已經${MARK_WORD[f]}了（${fmtTime(cur.at)}），要取消請找 ${markWho(cur)}`, 4000);
+  const m = $('#modal'), sh = $('#sheet'); m.hidden = false;
+  sh.innerHTML = `<b style="font-size:18px">這是 ${esc(markWho(cur))} 勾的，確定要取消？</b>
+    <p style="margin:10px 0 4px;font-size:17px">${slot ? `${slot} 號籃・` : ''}${esc(label)}</p>
+    <p class="muted" style="margin:0 0 12px">${esc(markWho(cur))} 在 ${fmtTime(cur.at)} ${MARK_WORD[f]}。取消後要重做，會留下是誰取消的紀錄。</p>
+    <div class="list"><button class="btn" id="mkNo">不取消</button><button class="btn danger" id="mkYes">確定取消</button></div>`;
+  $('#mkNo').onclick = () => { m.hidden = true; };
+  $('#mkYes').onclick = () => {
+    m.hidden = true;
+    const tid = S.taskId, live = S.rounds.find(x => x.id === r.id); if(!live) return;
+    saveMark(live, f, k, null, cur).then(x => {
+      if(x.other) return toast(`${markWho(x.other)} 剛剛重新${MARK_WORD[f]}了，沒有取消`, 4000);
+      toast(`已取消 ${markWho(cur)} 的勾`);
+      api.addLog(tid, {action: 'markUndo', kind: f, round: r.no, ...(slot ? {slot} : {}), item: label, of: cur.by, ofName: cur.byName || '', ofAt: cur.at || 0}).catch(() => {});
+    }).catch(fail);
+  };
+}
 const itemKeyOf = it => it.sku || it.name;
 const flagOf = (r, slot) => (r.flags || {})[slot] || null;
 const isCancel = (r, slot) => (flagOf(r, slot) || {}).type === 'cancel';
@@ -886,7 +1002,7 @@ function openTask(id){
   S.unsub = api.watchTask(id, (t, rs) => {
     if(!t){ S.unsub && S.unsub(); S.unsub = null; toast('找不到這個任務（可能已被刪除或網址有誤）', 5000); openTasks(); return; }
     if(taskAccess(t) !== 'ok'){ S.task = null; renderNoAccess(t); return; }
-    S.task = t; S.rounds = rs.filter(r => !isBatch(r)); S.batches = rs.filter(isBatch); ensureLocs(t.wh);
+    S.task = t; S.rounds = rs.filter(r => !isBatch(r)); S.batches = rs.filter(isBatch); overlayMarks(); ensureLocs(t.wh);
     // 點進來（從清單或網址）就自動加入成員，之後任務會出現在他的清單
     if(!me.guest && !me.viewer && !joined && !(t.members || []).includes(me.email)){ joined = true; api.join(id).catch(() => {}); }
     if(!me.guest && !me.viewer) syncDone(t, S.rounds, S.batches);
@@ -1361,9 +1477,8 @@ function renderRound(app, r){
     app.querySelectorAll('[data-m]').forEach(b => b.onclick = () => { S.mode = b.dataset.m; render(); });
     app.querySelectorAll('[data-lf]').forEach(b => b.onclick = e => { e.stopPropagation(); fixSheet(ps[Number(b.dataset.lf)]); });
     app.querySelectorAll('[data-pi]').forEach(el => el.onclick = () => {
-      const p = ps[Number(el.dataset.pi)], on = !pickedOf(r, p.key);
-      buzz(on ? 30 : [20, 40, 20]);
-      api.updateRound(S.taskId, r.id, {[`picked.${hk(p.key)}`]: on ? {...stamp(), item: p.name} : null}).catch(e => toast('儲存失敗：' + e.message, 4000));
+      const p = ps[Number(el.dataset.pi)];
+      toggleMark(r, 'picked', hk(p.key), {val: {item: p.name}, label: p.name});
     });
     return;
   }
@@ -1462,10 +1577,8 @@ function renderItem(app, r){
   };
   app.querySelectorAll('.cell[data-slot]').forEach(el => el.onclick = () => {
     const slot = Number(el.dataset.slot), n = needMap.get(slot); if(!n || isCancel(r, slot)) return;
-    const k = pkey(slot, n.k), on = !(r.placed || {})[k];
-    buzz(on ? 30 : [20, 40, 20]);
-    api.updateRound(S.taskId, r.id, {[`placed.${k}`]: on ? stamp() : null}).catch(e => toast('儲存失敗：' + e.message, 4000));
-    if(on && isPri(r, slot)) toast(`第 ${slot} 籃是優先處理`);
+    const on = toggleMark(r, 'placed', pkey(slot, n.k), {label: p.name, slot});
+    if(on === true && isPri(r, slot)) toast(`第 ${slot} 籃是優先處理`);
   });
   $('#toList').onclick = () => { S.view = 'round'; render(); };
   // 下一個商品：優先挑沒人負責、還沒放完的
@@ -1489,7 +1602,10 @@ function slotHeader(r, o, big){
 function slotNav(r, o, filter, word = ''){
   const slots = r.orders.filter(filter || (() => true)).map(x => x.slot).sort((a,b) => a - b);
   const prev = slots.filter(s => s < o.slot).at(-1), next = slots.find(s => s > o.slot);
-  return {html: `<div class="navrow"><button class="btn ghost" id="prev" ${prev ? '' : 'disabled'}>‹ ${prev ? `${word}${prev} 號` : ''}</button><button class="btn ghost" id="next" ${next ? '' : 'disabled'}>${next ? `${word}${next} 號` : (word ? '沒有待檢了' : '')} ›</button></div>`, prev, next};
+  const go = `${next ? `${word}${next} 號` : (word ? '沒有待檢了' : '')} ›`;
+  // 檢查頁：換下一籃前再看一次「目前這籃」的收件人（v2026-12-21-1，老闆建議）；寫明籃號，免得看成下一籃的名字
+  const nx = word && o.name ? `<span class="now">核對收件人 ${o.slot} 號<b>${esc(o.name)}</b></span><span class="go">${go}</span>` : go;
+  return {html: `<div class="navrow"><button class="btn ghost" id="prev" ${prev ? '' : 'disabled'}>‹ ${prev ? `${word}${prev} 號` : ''}</button><button class="btn ghost${word && o.name ? ' nx' : ''}" id="next" ${next ? '' : 'disabled'}>${nx}</button></div>`, prev, next};
 }
 function bindNav(nav){
   $('#prev').onclick = () => { if(nav.prev){ S.slot = nav.prev; render(); window.scrollTo(0, 0); } };
@@ -1505,9 +1621,7 @@ function renderSlot(app, r){
       return `<li class="${put ? 'put' : ''}" data-k="${it.k}"><span class="ck">${put ? '✓' : ''}</span><span class="n">${esc(it.name)}${itemSub(it) ? `<br><span class="muted">${itemSub(it)}</span>` : ''}${it.note ? `<br><span class="inote">※ ${esc(it.note)}</span>` : ''}</span><span class="q">×${esc(it.qty)}</span></li>`; }).join('')}</ul>` + nav.html;
   app.querySelectorAll('.lines li').forEach(el => el.onclick = () => {
     if(cancel) return toast('這張單已取消');
-    const k = pkey(o.slot, el.dataset.k), on = !(r.placed || {})[k];
-    buzz(on ? 30 : [20, 40, 20]);
-    api.updateRound(S.taskId, r.id, {[`placed.${k}`]: on ? stamp() : null}).catch(e => toast('儲存失敗：' + e.message, 4000));
+    toggleMark(r, 'placed', pkey(o.slot, el.dataset.k), {label: (o.items.find(i => String(i.k) === el.dataset.k) || {}).name, slot: o.slot});
   });
   bindNav(nav);
 }
@@ -1537,14 +1651,13 @@ function renderCheck(app, r){
     ` + nav.html
     + `<div style="margin-top:12px">${x ? '<button class="btn" id="solve">問題已處理（選處理方式）</button>' : so === 'hold' || so === 'pass' || so === 'void' ? `<button class="btn" id="reship">改成照常出貨（回去核對）</button><button class="btn danger" id="issue" style="margin-top:8px">又有新問題</button>` : '<button class="btn danger" id="issue">有問題</button>'}</div>`;
   const setChecked = (key, on, extra = {}) => {
-    const k = pkey(o.slot, key);
-    buzz(on ? 30 : [20, 40, 20]);
+    const tid = S.taskId;
     const willDone = on && o.items.every(it => String(it.k) === String(key) || (r.checked || {})[pkey(o.slot, it.k)]);
-    api.updateRound(S.taskId, r.id, {[`checked.${k}`]: on ? {...stamp(), ...extra} : null}).catch(e => toast('儲存失敗：' + e.message, 4000));
-    if(willDone && !x){
+    toggleMark(r, 'checked', pkey(o.slot, key), {val: extra, label: (o.items.find(i => String(i.k) === String(key)) || {}).name, slot: o.slot, onDone: () => {
+      if(!willDone || x) return;
       buzz([40, 60, 40]); toast(`${o.slot} 號籃核對完成`);
-      api.addLog(S.taskId, {action:'checked', round:r.no, slot:o.slot, seq:o.seq, orderId:o.id}).catch(() => {});   // 異動紀錄：誰在什麼時候核對完哪一籃
-    }
+      api.addLog(tid, {action:'checked', round:r.no, slot:o.slot, seq:o.seq, orderId:o.id}).catch(() => {});   // 異動紀錄：誰在什麼時候核對完哪一籃
+    }});
   };
   app.querySelectorAll('.lines li').forEach(el => el.onclick = () => {
     if(b.voided) return toast('這籃確定取消；要出貨請先按「改成照常出貨」');

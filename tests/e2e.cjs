@@ -121,7 +121,6 @@ const noHScroll = page => page.evaluate(() => document.documentElement.scrollWid
   await page.click('#ssave');
   await page.waitForTimeout(50);
   ok('保留不出貨 banner', (await page.locator('.banner.hold').count()) === 1);
-  page.once('dialog', d => d.accept());
   await page.click('#reship');
   await page.waitForTimeout(50);
   ok('改成照常出貨後回到核對完成', (await page.getByText('核對完成，可以包裝').count()) === 1 && (await page.locator('#issue').count()) === 1);
@@ -134,7 +133,6 @@ const noHScroll = page => page.evaluate(() => document.documentElement.scrollWid
   await page.click('#ssave');
   await page.waitForTimeout(50);
   ok('例外放行 banner', (await page.getByText('例外放行，可以包裝').count()) === 1);
-  page.once('dialog', d => d.accept());
   await page.click('#reship');
   await page.waitForTimeout(50);
   ok('問題已處理', (await page.locator('#issue').count()) === 1);
