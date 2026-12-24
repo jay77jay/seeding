@@ -2,6 +2,16 @@
 
 Hub 所有系統共用同一份規則。改規則前，先在 Firebase 模擬器跑 `tests/rules.test.mjs`；發布後若有異常，到 Firebase 後台 Firestore → 規則 → 左側版本紀錄還原。
 
+## 2026-12-24 線上點貨訪客：count_invites、count_guests、count_projects
+
+- **為什麼**：線上點貨（`goods-count`）要讓沒有 Hub 帳號的人掃 QR Code、填名字就能點貨（Jay 選的做法）。
+- **改了什麼**（只增加，原本的規則沒動；員工照預設規則讀寫）
+  - `count_invites/{code}`：匿名只能用完整的碼讀一筆，不能列出
+  - `count_guests/{uid}`：匿名只能寫自己的報到資料，邀請碼要有效且屬於那張點貨單；可以更新（改名字、換到別張）
+  - `count_projects/{pid}`：訪客只能讀被邀請的那一張（含照片、紀錄）；只能用自己的名字新增數量、取消自己的紀錄；不能改數量、不能刪、不能改應有數量；點貨結束或邀請碼停用後不能填
+- **測試**：模擬器 168 項全過（新增點貨 41 項）。
+- **發布**：2026-12-24 Claude 用 `firebase deploy --only firestore:rules`（Jay 同意）。發布前用規則 API 比對線上版＝repo 12/9 版（ruleset 1723965e…），沒有別人改過；**還原點就是那一版**。發布後再讀一次線上版＝本機檔案（ruleset 9071e025…）。
+
 ## 2026-12-09 播種包材紀錄：pack_records、pack_settings
 
 - **為什麼**：播種頁新增「📦 包材紀錄」，同仁填包材用量給登記人登記 ERP；登記後不能再被一般員工改。

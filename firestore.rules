@@ -226,5 +226,61 @@ service cloud.firestore {
       allow read: if isGuest() && resource.data.wh == guestWh();
       allow create: if isGuest() && request.resource.data.wh == guestWh() && request.resource.data.status == 'open';
     }
+
+    // ===== 線上點貨訪客（2026-12-24，goods-count；掃 QR Code 填名字，只增加、不影響上面的規則）=====
+    // 員工走預設規則。訪客（匿名）只能碰被邀請的那一張點貨單；邀請碼停用後立刻失去權限
+    function countGuest() {
+      return get(/databases/$(database)/documents/count_guests/$(request.auth.uid)).data;
+    }
+    function countInvite(code) {
+      return get(/databases/$(database)/documents/count_invites/$(code)).data;
+    }
+    function isCountGuest(pid) {
+      return isAnon() && exists(/databases/$(database)/documents/count_guests/$(request.auth.uid))
+        && countGuest().pid == pid
+        && countInvite(countGuest().code).active == true
+        && countInvite(countGuest().code).pid == pid;
+    }
+    function countProject(pid) {
+      return get(/databases/$(database)/documents/count_projects/$(pid)).data;
+    }
+    // 邀請碼：只能用完整的碼讀一筆，不能列出全部
+    match /count_invites/{code} {
+      allow get: if isAnon();
+    }
+    // 報到：只能寫自己的那一筆；下次掃別張點貨單的 QR Code 可以換過去，所以允許更新
+    match /count_guests/{uid} {
+      allow get: if isAnon() && request.auth.uid == uid;
+      allow create, update: if isAnon() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['pid', 'code', 'name', 'at'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 20
+        && countInvite(request.resource.data.code).active == true
+        && countInvite(request.resource.data.code).pid == request.resource.data.pid;
+    }
+    match /count_projects/{pid} {
+      allow get: if isCountGuest(pid);
+      match /assets/{id} {
+        allow get: if isCountGuest(pid);
+      }
+      match /entries/{id} {
+        allow read: if isCountGuest(pid);
+        // 只能用自己的身分新增；點貨結束後不能填
+        allow create: if isCountGuest(pid) && countProject(pid).closed == false
+          && request.resource.data.keys().hasOnly(['sku', 'qty', 'per', 'box', 'loose', 'memo', 'by', 'byName', 'at', 'void'])
+          && request.resource.data.by == request.auth.uid
+          && request.resource.data.byName == countGuest().name + '（訪客）'
+          && request.resource.data.sku in countProject(pid).need
+          && request.resource.data.qty is int && request.resource.data.qty > 0 && request.resource.data.qty <= 100000
+          && request.resource.data.memo is string && request.resource.data.memo.size() <= 60
+          && request.resource.data.at is number
+          && request.resource.data.void == false;
+        // 只能取消自己的紀錄，不能改數量、不能刪除
+        allow update: if isCountGuest(pid) && countProject(pid).closed == false
+          && resource.data.by == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['void', 'voidBy', 'voidAt'])
+          && request.resource.data.void == true;
+      }
+    }
   }
 }
