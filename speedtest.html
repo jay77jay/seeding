@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="測速回報">
+<link rel="apple-touch-icon" href="icons/icon-180.png"><title>測速回報</title>
+<!-- 測速回報（2026-12-24）：用 iframe 打開真正的播種／繪馬梨頁面，記下「點任務 → 打開」幾秒，再用手機的分享功能傳到 LINE。
+     計秒和回報不讀寫資料庫；紀錄只存在這支手機（localStorage）。不記任務名稱、客人資料。
+     靠各頁的元素名稱判斷有沒有打開（下面 PAGES），那些頁面改版時這裡要跟著改。 -->
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+html,body{margin:0;height:100%}
+body{font:16px/1.5 "PingFang TC","Noto Sans TC",sans-serif;color:#1c2630;background:#f3f5f7}
+main{max-width:640px;margin:0 auto;padding:16px;padding-top:calc(16px + env(safe-area-inset-top))}
+h1{font-size:22px;margin:0 0 8px}
+button,textarea{font:inherit;color:inherit}
+.btn{display:block;width:100%;min-height:52px;border:1px solid #c8d1d9;border-radius:10px;background:#fff;font-weight:700;font-size:17px;margin:8px 0;padding:10px}
+.pri{background:#f2c230;border-color:#f2c230}
+.sub{color:#5b6b79;font-size:14px}
+#test{position:fixed;inset:0;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top);background:#1c2630}
+#bar{display:flex;align-items:center;gap:8px;padding:6px 10px;color:#fff}
+#bar span{flex:1;font-size:14px}#bar button{color:#1c2630;min-height:40px;border:0;border-radius:8px;padding:0 14px;font-weight:700}
+iframe{flex:1;width:100%;border:0;background:#fff}
+textarea{width:100%;min-height:90px;border:1px solid #c8d1d9;border-radius:10px;padding:10px;background:#fff}
+label.c{display:flex;gap:10px;align-items:center;min-height:44px}label.c input{width:22px;height:22px}
+pre{white-space:pre-wrap;background:#fff;border:1px solid #c8d1d9;border-radius:10px;padding:10px;font:14px/1.5 inherit}
+</style></head><body>
+<main id="home"><h1>測速回報</h1>
+  <p>選一個頁面，像平常一樣點 3 個任務（點進去 → 返回 → 再點下一個），上面會自動記秒數。測完按「回報」。</p>
+  <p class="sub">⚠️ 裡面是真的資料，只要點開看就好，不要打勾或按完成。</p>
+  <button class="btn" data-p="seed">播種</button><button class="btn" data-p="in">繪馬梨入庫（點貨）</button><button class="btn" data-p="out">繪馬梨出庫（出貨）</button>
+  <button class="btn pri" id="toRep">回報問題</button>
+  <p class="sub">如果登入按了沒反應：先用 Safari 直接打開 <a href="seeding.html">播種</a> 登入，再回來這一頁。</p></main>
+<div id="test" hidden><div id="bar"><button id="quit">離開</button><span id="now" role="status"></span><button class="pri" id="rep">回報</button></div><iframe id="f" title="測試頁面"></iframe></div>
+<main id="report" hidden><h1>回報</h1>
+  <p>遇到什麼狀況？（可以多選，沒有就不用勾）</p><div id="opts"></div>
+  <textarea id="note" aria-label="補充說明" placeholder="補充說明，例如：點第二個任務時白畫面"></textarea>
+  <p class="sub">會傳出去的內容：</p><pre id="txt"></pre>
+  <button class="btn pri" id="send">傳到 LINE（選擇聊天室）</button><button class="btn" id="copy">複製文字</button>
+  <button class="btn" id="back">回到選頁面</button><button class="btn" id="clr">清除紀錄，重新測</button><p id="msg" role="status"></p></main>
+<script>
+const $ = s => document.querySelector(s), vis = e => !!e && e.getClientRects().length > 0;
+const PAGES = {
+  seed: {n: '播種', u: 'seeding.html', tap: '#app .item[data-id]', ready: d => !d.querySelector('#app .item[data-id]') && !!d.querySelector('#app .stages')},
+  in: {n: '入庫', u: '../huimali-tools/index.html?v=huimali', tap: '#batchList [data-id]', ready: d => vis(d.querySelector('#v-match'))},
+  out: {n: '出庫', u: '../huimali-tools/out.html?v=huimali', tap: '#outList [data-id]', ready: d => vis(d.querySelector('#v-orders')) && !!d.querySelector('#odList .order')},
+};
+const KEY = 'speedtest_log', MAX = 30000;
+let log = []; try{ log = JSON.parse(localStorage.getItem(KEY)) || []; }catch(e){}
+const save = () => { try{ localStorage.setItem(KEY, JSON.stringify(log.slice(-60))); }catch(e){} };
+const sec = ms => (ms / 1000).toFixed(1) + ' 秒';
+let cur = null, run = 0; const seen = new Set();
+function view(v){ ['home', 'test', 'report'].forEach(x => $('#' + x).hidden = x !== v); }
+function leave(){ run++; cur = null; $('#f').src = 'about:blank'; }
+function openPage(k){ cur = k; run++; $('#now').textContent = PAGES[k].n + '：點一個任務開始'; view('test'); $('#f').src = PAGES[k].u; }
+$('#f').onload = () => {
+  if(!cur) return; const k = cur, P = PAGES[k], d = $('#f').contentDocument; if(!d) return;
+  d.addEventListener('click', e => {
+    const el = e.target.closest && e.target.closest(P.tap); if(!el) return;
+    const me = ++run, t0 = performance.now(), id = k + el.dataset.id, again = seen.has(id); seen.add(id);
+    $('#now').textContent = '計時中…';
+    const done = (ms, st) => { run++; log.push({k, ms: Math.round(ms), again, st, at: Date.now()}); save();
+      $('#now').textContent = `${P.n}：${st || sec(ms)}（共 ${log.length} 次）`; };
+    const chk = () => { if(me !== run) return; const ms = performance.now() - t0; let y = false; try{ y = P.ready(d); }catch(e){}
+      if(y) return requestAnimationFrame(() => me === run && done(performance.now() - t0));   // 等畫面真的畫出來
+      if(ms > MAX) return done(ms, '超過 30 秒沒打開'); setTimeout(chk, 16); };
+    setTimeout(chk, 0);
+  }, true);
+};
+const OPTS = ['點了要等很久', '點了沒反應，要點第二次', '白畫面', '畫面跳動或閃一下', '資料不對或沒更新', '登入有問題'];
+$('#opts').innerHTML = OPTS.map((o, i) => `<label class="c"><input type="checkbox" value="${i}">${o}</label>`).join('');
+function text(){
+  const ua = navigator.userAgent, os = (ua.match(/OS (\d+[_\d]*) like/) || ua.match(/Android [\d.]+/) || [])[1] || (ua.match(/Android [\d.]+/) || ['電腦或其他'])[0], sv = (ua.match(/Version\/([\d.]+)/) || [])[1];
+  const L = ['【測速回報】' + new Date().toLocaleString('zh-TW', {hour12: false}), `手機：${/iPhone/.test(ua) ? 'iPhone iOS ' : /iPad/.test(ua) ? 'iPad ' : ''}${String(os).replace(/_/g, '.')}${sv ? '，Safari ' + sv : ''}${navigator.standalone ? '，主畫面圖示' : ''}`];
+  Object.entries(PAGES).forEach(([k, P]) => { const a = log.filter(x => x.k === k); if(a.length) L.push(`${P.n}：` + a.slice(-10).map(x => (x.st || sec(x.ms)) + (x.again ? '（重開）' : '')).join('、')); });
+  if(!log.length) L.push('（沒有測速紀錄）');
+  const c = [...document.querySelectorAll('#opts input:checked')].map(x => OPTS[x.value]); if(c.length) L.push('狀況：' + c.join('、'));
+  const n = $('#note').value.trim(); if(n) L.push('說明：' + n); return L.join('\n');
+}
+const draw = () => $('#txt').textContent = text();
+function report(){ leave(); $('#msg').textContent = ''; draw(); view('report'); scrollTo(0, 0); }
+async function copy(){ try{ await navigator.clipboard.writeText(text()); $('#msg').textContent = '已複製，到 LINE 貼上就可以'; }catch(e){ $('#msg').textContent = '複製失敗，請長按上面的文字複製'; } }
+document.querySelectorAll('[data-p]').forEach(b => b.onclick = () => openPage(b.dataset.p));
+$('#quit').onclick = $('#back').onclick = () => { leave(); view('home'); };
+$('#toRep').onclick = $('#rep').onclick = report;
+$('#opts').onchange = $('#note').oninput = draw;
+$('#copy').onclick = copy;
+$('#send').onclick = async () => { if(!navigator.share) return copy(); try{ await navigator.share({text: text()}); }catch(e){ if(e.name !== 'AbortError') copy(); } };
+$('#clr').onclick = () => { if(!confirm('清除這支手機的測速紀錄？')) return; log = []; seen.clear(); save(); draw(); };
+</script></body></html>
