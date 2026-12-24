@@ -227,7 +227,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-21-1 撿貨／播種／檢查的勾只有本人能取消（老闆誤把同仁撿好的取消掉）；任務發布者和 Hub 管理員可以代為取消，要先確認，log 記 action:'markUndo'（of／ofName＝原本勾的人）。
      打勾改用 transaction（api.mark）：先查最新紀錄，別人已經勾了就保留對方的，不會蓋掉名字。這只是防誤點，firestore.rules 沒有鎖。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-21-3';
+const SEED_VERSION = '2026-12-24-1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -851,12 +851,12 @@ function openTasks(){
   S.pendingWh = null;
   const u = new URL(location.href); u.searchParams.delete('task'); history.replaceState(null, '', u);
   ensureTasksWatch();
-  render(); askCleanup();
+  render(); askCleanup(); warmTasks();
 }
 /* v2026-12-20-1 任務清單的監聽抽出來：用網址直接打開任務時也要有清單（同專案還有別的任務沒做完的提醒要用） */
 function ensureTasksWatch(){
   if(S.unsubTasks || !me || me.guest) return;
-  S.tasksSince = Date.now() - 3000; S.unsubTasks = api.watchTasks(ts => { newTaskAlert(ts); S.tasks = ts; autoCloseDone(ts); if(S.view === 'tasks'){ render(); askCleanup(); } else if(S.view === 'task') render(); });
+  S.tasksSince = Date.now() - 3000; S.unsubTasks = api.watchTasks(ts => { newTaskAlert(ts); S.tasks = ts; autoCloseDone(ts); if(S.view === 'tasks'){ render(); askCleanup(); warmTasks(); } else if(S.view === 'task') render(); });
 }
 /* v2026-12-20-1 分輪出貨（order-batcher v2.11 起寫 round）：第幾輪；舊任務從名稱的「第N輪」抓，沒有就是 0（不是分輪） */
 const roundOf = t => !t ? 0 : t.round > 0 ? Number(t.round) : Number((String(t.name || '').match(/第\s*(\d+)\s*輪/) || [])[1] || 0);
@@ -991,18 +991,39 @@ function renderNoAccess(t){
   $('#naBack').onclick = () => openTasks();
 }
 
+/* v2026-12-24-1 點任務馬上打開：清單顯示後，先把最前面 WARM_N 個進行中任務的波次讀進記憶體（每個任務每次開頁只讀一次），
+   離開任務時也留著最後的內容。點進去先畫這份，即時監聽一到就換成最新的。
+   先畫的這份只給人看：不拿來寫完成日、加入成員。打勾照樣走 transaction，不會蓋掉別人 */
+const WARM = new Map(), WARM_N = 3;
+let warming = false;
+function keepWarm(id, rs){ WARM.delete(id); WARM.set(id, rs); while(WARM.size > 8) WARM.delete(WARM.keys().next().value); }
+async function warmTasks(){
+  if(warming || !me || me.guest) return; warming = true;
+  try{
+    await new Promise(r => setTimeout(r, 400));   // 先讓清單畫完
+    const big = t => isBig(t) === (S.listTab === 'big');
+    const L = S.tasks.filter(t => taskAccess(t) === 'ok' && t.status !== 'closed' && !t.doneDay).sort((a, b) => big(b) - big(a) || (b.createdAt || 0) - (a.createdAt || 0)).slice(0, WARM_N);
+    for(const t of L){
+      if(S.view !== 'tasks' || navigator.onLine === false) break;   // 已經點進任務：不要跟它搶
+      if(!WARM.has(t.id)){ const rs = await api.getRounds(t.id); if(!WARM.has(t.id)) keepWarm(t.id, rs); }
+    }
+  }catch(e){} finally{ warming = false; }
+}
 function openTask(id){
-  S.taskId = id; S.task = null; S.rounds = []; S.batches = []; S.view = 'task';
+  const pre = S.tasks.find(t => t.id === id), warm = WARM.get(id);
+  S.taskId = id; S.task = null; S.rounds = []; S.batches = []; S.view = 'task'; S.live = false;   // live：即時資料到了沒，到了才能寫回資料庫
   const u = new URL(location.href); u.searchParams.set('task', id); history.replaceState(null, '', u);
   if(S.unsub) S.unsub();
   stopPack(); if(!me.guest) watchPackOf(id);   // 臨時人員不填包材（規則也讀不到）
   ensureTasksWatch();   // v2026-12-20-1
   let joined = false;
+  if(pre && warm && taskAccess(pre) === 'ok'){ S.task = pre; S.rounds = warm.filter(r => !isBatch(r)); S.batches = warm.filter(isBatch); overlayMarks(); ensureLocs(pre.wh); }
+  else if(pre) setHeader(pre.name, true);
   render();   // 先顯示「讀取中」；示範模式的監聽會同步回呼，放後面會蓋掉「別的倉」提示
   S.unsub = api.watchTask(id, (t, rs) => {
     if(!t){ S.unsub && S.unsub(); S.unsub = null; toast('找不到這個任務（可能已被刪除或網址有誤）', 5000); openTasks(); return; }
     if(taskAccess(t) !== 'ok'){ S.task = null; renderNoAccess(t); return; }
-    S.task = t; S.rounds = rs.filter(r => !isBatch(r)); S.batches = rs.filter(isBatch); overlayMarks(); ensureLocs(t.wh);
+    S.live = true; S.task = t; S.rounds = rs.filter(r => !isBatch(r)); S.batches = rs.filter(isBatch); if(!me.guest) keepWarm(id, rs); overlayMarks(); ensureLocs(t.wh);
     // 點進來（從清單或網址）就自動加入成員，之後任務會出現在他的清單
     if(!me.guest && !me.viewer && !joined && !(t.members || []).includes(me.email)){ joined = true; api.join(id).catch(() => {}); }
     if(!me.guest && !me.viewer) syncDone(t, S.rounds, S.batches);
@@ -2043,7 +2064,7 @@ function packSyncTask(d){
 function stopPack(){ if(S.unsubPack){ S.unsubPack(); S.unsubPack = null; } S.pack = null; S.packId = null; S.pf = null; }
 function watchPackOf(id){
   S.packId = id; S.pack = null; S.packLoaded = false;
-  S.unsubPack = api.watchPack(id, d => { S.pack = d; S.packLoaded = true; if(S.task && S.task.id === id) packSyncTask(d); if(['task', 'pack', 'packs'].includes(S.view)) render(); });
+  S.unsubPack = api.watchPack(id, d => { S.pack = d; S.packLoaded = true; if(S.live && S.task && S.task.id === id) packSyncTask(d); if(['task', 'pack', 'packs'].includes(S.view)) render(); });
 }
 function packTaskBtn(){
   const d = S.pack, exp = packExpected(S.rounds, S.batches), T = packTotals(d), n = PACK_CH.reduce((a, c) => a + T[c].outer, 0);
@@ -2514,7 +2535,7 @@ api.onAuth(async (user, err) => {
   const joinCode = new URLSearchParams(location.search).get('join');
   if(joinCode && !(user && !user.isAnonymous)){ if(user) return guestEnter(user, joinCode); if(S.unsub){ S.unsub(); S.unsub = null; } me = null; return guestStart(joinCode); }
   if(user && user.isAnonymous){ await api.logout(); return; }   // 沒有報到網址的匿名身分（例如臨時人員之後直接開首頁）：登出，回登入畫面
-  if(!user){ if(S.unsub) S.unsub(); if(S.unsubTasks) S.unsubTasks(); if(S.unsubPref) S.unsubPref(); S.unsub = S.unsubTasks = S.unsubPref = null; me = null; renderLogin(); return; }
+  if(!user){ if(S.unsub) S.unsub(); if(S.unsubTasks) S.unsubTasks(); if(S.unsubPref) S.unsubPref(); S.unsub = S.unsubTasks = S.unsubPref = null; WARM.clear(); me = null; renderLogin(); return; }
   try{
     const pf = await api.profile(user);
     if(!pf.ok || pf.blocked){ renderLogin(`${user.email} 沒有使用權限，請聯絡管理員到 Hub 加入帳號。`); return; }
