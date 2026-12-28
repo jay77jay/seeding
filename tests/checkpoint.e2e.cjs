@@ -33,10 +33,12 @@ const ok = (name, cond, extra = '') => { if(cond){ pass++; console.log('✓', na
   await page.locator('[data-wh="汐止倉"]').click();
   await page.getByText('測試任務 1125').click();
   await page.locator('[data-b="b003"]').waitFor();
-  ok('版本 2026-12-08-1', /2026-12-08-1/.test(await page.locator('#ver').textContent()));
+  ok('有版本號', /v\d{4}-\d\d-\d\d-\d+/.test(await page.locator('#ver').textContent()));
 
   // ---- B1（單序 21–30，未開始）：按鈕記第一段 21–25 ----
   await page.locator('[data-b="b003"]').click();
+  ok('還沒撿：不能記斷點（v2026-12-28-1）', !(await page.locator('#bCp').count()));
+  await page.click('#pStart'); await page.click('#pDone'); await page.click('#plSave'); await page.waitForTimeout(150);
   await page.click('#bCp');
   ok('起點預設＝第一個還沒有紀錄的單（21）', (await page.inputValue('#cpFrom')) === '21');
   await page.fill('#cpTo', '25');
@@ -44,7 +46,7 @@ const ok = (name, cond, extra = '') => { if(cond){ pass++; console.log('✓', na
   await page.click('#cpSave'); await page.waitForTimeout(150);
   let card = await page.locator('#app').innerText();
   ok('斷點紀錄：已完成 5 / 10、剩 26–30', /已完成 5 \/ 10 單・剩單序 26–30/.test(card), card.slice(0, 400));
-  ok('沒按開始也自動記開始', /開始處理/.test(card));
+  ok('沒按開始也自動記開始', /開始包裝/.test(card));
   ok('清單 21–25 變淡、25 標斷點', (await page.locator('li.cpd').count()) === 5 && /📍 斷點/.test(await page.locator('[data-bs="25"]').innerText()));
 
   // ---- 點清單的單序 28：我做到這一單（起點＝自己上一段的下一單 26） ----
