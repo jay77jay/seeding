@@ -73,6 +73,7 @@ const ok = (name, cond, extra = '') => { if(cond){ pass++; console.log('✓', na
   await page.locator('[data-b="b002"]').waitFor();
   ok('批次卡顯示 B1 已完成', /完成/.test(await page.locator('[data-b="b003"]').innerText()));
   await page.locator('[data-b="b002"]').click();
+  await page.click('#pDone'); await page.click('#plSave'); await page.waitForTimeout(150);
   await page.click('#bCp'); await page.fill('#cpTo', '16'); await page.click('#cpSave'); await page.waitForTimeout(150);
   await page.click('#backBtn');
   ok('批次卡顯示進度與最後斷點', /已完成 4\/8 單・剩單序 17–20/.test(await page.locator('[data-b="b002"]').innerText()) && /最後斷點：測試員 做到 16/.test(await page.locator('[data-b="b002"]').innerText()));

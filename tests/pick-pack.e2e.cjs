@@ -27,8 +27,12 @@ async function open(browser, q = '', guest = ''){
   const staff = async p => {
     const say = []; p.on('dialog', d => { say.push(d.message()); d.accept(); });
     await p.getByText('測試任務 1125').click(); await p.locator('[data-tt="batch"]').click();
-    ok('同仁：四個篩選與數量', (await text(p, '#bSeg')).replace(/\s+/g, ' ') === '全部 3 待撿貨 1 待包裝 1 完成 1', await text(p, '#bSeg'));
-    ok('舊批次（沒有撿貨紀錄）照樣是包裝中', /撿貨：沒有紀錄/.test(await text(p, '[data-b="b002"]')) && /包裝中/.test(await text(p, '[data-b="b002"]')));
+    ok('同仁：四個篩選與數量', (await text(p, '#bSeg')).replace(/\s+/g, ' ') === '全部 3 待撿貨 2 待包裝 0 完成 1', await text(p, '#bSeg'));
+    ok('更新前按「開始」的舊批次＝撿貨中', /測試員 撿貨中/.test(await text(p, '[data-b="b002"]')) && !/包裝：/.test(await text(p, '[data-b="b002"]')));
+    // 舊批次是別人按的，由測試員按撿好：撿貨開始仍是原本的人，包裝沒有人
+    await set(p, 'b002', {placed: {start: by('小葉')}}); await p.click('[data-b="b002"]'); await p.click('#pDone'); await p.click('#plSave'); await wait(p);
+    const raw = await p.evaluate(() => { const b = __demo.rounds.find(r => r.id === 'b002'); return [b.picked.start.byName, b.picked.done.byName, !!b.placed.start]; });
+    ok('舊批次按撿好 → 開始搬到撿貨、變待包裝', raw.join() === '小葉,測試員,false' && await p.locator('#bStart').isVisible(), raw.join()); await p.click('#backBtn');
     await p.click('[data-bf="pick"]'); ok('篩「待撿貨」只剩 B1', await ids(p) === 'b003', await ids(p));
     await p.click('[data-b="b003"]'); ok('沒撿好：不能開始包', await p.locator('#packWait').isVisible() && !(await p.locator('#bStart').count()));
     await shot(p, 'staff_pick');
@@ -50,7 +54,7 @@ async function open(browser, q = '', guest = ''){
     await p.click('#bDone'); await wait(p); ok('包裝完成', /測試員 .* 完成/.test(await text(p, '#packCard')));
     await p.click('#backBtn'); await p.click('[data-bf="all"]');
     // 撿貨包裝同一人
-    await p.evaluate(() => { const b = __demo.rounds.find(r => r.id === 'b002'); b.placed = {}; __demo.emit(); });
+    await p.evaluate(() => { const b = __demo.rounds.find(r => r.id === 'b002'); b.placed = {}; b.picked = {}; __demo.emit(); });
     await p.click('[data-b="b002"]'); await p.click('#pSolo'); await wait(p);
     ok('都我做：直接進包裝中', /撿貨、包裝同一人/.test(await text(p, '#pickCard')) && await p.locator('#bDone').isVisible());
     await p.click('#pUndo'); await wait(p); ok('都我做按錯：整個放回待撿貨', await p.locator('#pStart').isVisible());
@@ -65,10 +69,10 @@ async function open(browser, q = '', guest = ''){
   // ===== PT =====
   const pt = async p => {
     const say = []; p.on('dialog', d => { say.push(d.message()); d.accept(); });
-    ok('PT：只有待包裝、完成', (await text(p, '#bSeg')).replace(/\s+/g, ' ') === '待包裝 1 完成 1', await text(p, '#bSeg'));
-    ok('PT：待撿貨的不列出來，只說還有幾批', await ids(p) === 'b002' && /另外 1 批還沒撿好/.test(await text(p, '#bWaitNote')));
+    ok('PT：只有待包裝、完成', (await text(p, '#bSeg')).replace(/\s+/g, ' ') === '待包裝 0 完成 1', await text(p, '#bSeg'));
+    ok('PT：待撿貨的不列出來，只說還有幾批', await ids(p) === '' && /另外 2 批還沒撿好/.test(await text(p, '#bWaitNote')));
     await set(p, 'b003', {picked: {start: by('小明'), done: by('小明'), place: by('小明', {text: '包裝台旁'})}});
-    ok('同仁撿好 → 自動出現', (await ids(p)) === 'b002,b003' && !(await p.locator('#bWaitNote').count()));
+    ok('同仁撿好 → 自動出現', (await ids(p)) === 'b003' && /另外 1 批/.test(await text(p, '#bWaitNote')));
     await shot(p, 'pt_list');
     await p.click('[data-b="b003"]'); let t = await text(p, '#packCard');
     ok('PT 內頁：誰撿的、放哪裡，沒有撿貨按鈕', /小明/.test(t) && /包裝台旁/.test(t) && !(await p.locator('#pickCard').count()));

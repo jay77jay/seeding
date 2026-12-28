@@ -197,7 +197,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
         list（JSON 字串：[{seq,id,name,p3,note?,gift?,ship?}]，大批次不會超過索引上限）、placed.start／checked.done＝{by,byName,at}（開始／完成，不鎖人）、
         issues{ 單序 或 all: {type,note,n?(整批缺幾份),by,byName,at,solved?:{by,byName,at}} }（處理好記 solved 不刪，匯出看得到）
         v2026-12-28-1 批次分兩段：picked.start／done（撿貨，done.solo＝撿貨包裝同一人）、picked.open（還沒撿完，先開放包裝）、picked.place＝{text,…}（貨放哪裡）；
-          包裝＝原本的 placed.start／checked.done。舊批次沒有 picked、但已經有 placed.start／斷點的，當成包裝中，撿貨顯示「沒有紀錄」。臨時人員（PT）只做檢查包裝：撿好才能開始、不能按「已處理」、有問題沒處理不能按完成
+          包裝＝原本的 placed.start／checked.done。v2026-12-28-2：更新前只按過「開始」的舊批次（有 placed.start，沒有 picked、斷點、完成）＝那個人在撿貨，之後按「撿好了」等按鈕時才把 placed.start 搬到 picked.start；有斷點的當成包裝中，撿貨顯示「沒有紀錄」。臨時人員（PT）只做檢查包裝：撿好才能開始、不能按「已處理」、有問題沒處理不能按完成
         placed.cp_<時間>_<亂碼>＝斷點 {from,to(單序),n,by,byName,at,del?:{by,byName,at}}（v2026-12-08-1：大批次多人分段做、做到一半隔天接著做；刪除只記 del 不真的刪）
      seeding_tasks/{taskId}/log        取消／優先／問題等異動紀錄
      seeding_locations/{倉庫__客戶}      商品位置表（從 SG 庫存匯出檔上傳）：wh、client、skus[]、locs[]、names[]（同索引對應）、count、noLocCount、updatedAt/By；超過 LOC_PART 個 SKU 拆成 {倉庫__客戶__p2}…（Firestore 一份文件最多 40,000 筆索引）。
@@ -230,7 +230,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-21-1 撿貨／播種／檢查的勾只有本人能取消（老闆誤把同仁撿好的取消掉）；任務發布者和 Hub 管理員可以代為取消，要先確認，log 記 action:'markUndo'（of／ofName＝原本勾的人）。
      打勾改用 transaction（api.mark）：先查最新紀錄，別人已經勾了就保留對方的，不會蓋掉名字。這只是防誤點，firestore.rules 沒有鎖。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-28-1';
+const SEED_VERSION = '2026-12-28-2';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -1136,11 +1136,13 @@ const cpRange = c => String(c.from) === String(c.to) ? `${c.from}` : `${c.from}�
 // 撿貨（同仁）→ 檢查包裝（同仁或 PT）兩段（v2026-12-28-1）。stage：pick 待撿貨、picking 撿貨中、wait 待包裝、packing 包裝中、done；ready＝可以開始包
 const bPicked = b => { const p = b.picked || {}; return {ps: p.start || null, pd: p.done || null, po: p.open || null, place: ((p.place || {}).text || '').trim()}; };
 function bState(b){
-  const st = (b.placed || {}).start, dn = (b.checked || {}).done, iss = bOpenIssues(b).length, pk = bPicked(b), cps = bCpLive(b).length;
+  const st0 = (b.placed || {}).start, dn = (b.checked || {}).done, iss = bOpenIssues(b).length, pk = bPicked(b), cps = bCpLive(b).length;
+  const old = st0 && !dn && !cps && !pk.ps && !pk.pd && !pk.po ? st0 : null, st = old ? null : st0;   // old：更新前按的「開始」＝撿貨（v2026-12-28-2）
+  if(old) pk.ps = old;
   const allCx = b.n > 0 && !bLive(b), fin = !!dn || allCx;   // fin＝不用再做（完成，或整批都取消／退回）
   const stage = fin ? 'done' : st || cps ? 'packing' : pk.pd || pk.po ? 'wait' : pk.ps ? 'picking' : 'pick';
   const picking = !fin && !!pk.ps && !pk.pd;   // 先開放包裝的：包裝中，撿貨也還沒結束
-  const x = {st, dn, iss, fin, stage, picking, ready: !['pick', 'picking'].includes(stage), ...pk};
+  const x = {st, dn, iss, old, fin, stage, picking, ready: !['pick', 'picking'].includes(stage), ...pk};
   if(cps && !fin) x.cv = bCover(b);
   if(iss) return {...x, key: 'bad', label: `${iss} 個問題`, cls: 'warn'};
   if(dn) return {...x, key: 'done', label: `✓ 完成 ${hhmm(dn.at)}`, cls: 'ok'};
@@ -1224,7 +1226,7 @@ function renderBatch(app, b){
         : w.picking ? `<button class="btn" id="pDone" style="margin-top:8px">撿好了，交給包裝</button>
           ${w.po ? '' : '<button class="btn ghost" id="pOpen" style="margin-top:8px">先開放包裝（還沒撿完，邊撿邊包）</button>'}` : ''}
       ${w.fin || !(w.ps || w.pd) ? '' : `<div class="row" style="margin-top:8px">${w.pd && w.pd.solo ? '' : `<button class="btn ghost small" id="pPlace">${w.place ? '改' : '填'}貨放哪裡</button>`}
-        ${mine(w.pd || w.ps) ? `<button class="btn ghost small" id="pUndo">${w.pd ? '取消撿好（按錯時用）' : '不撿了，放回待撿貨'}</button>` : ''}</div>`}</div>`}
+        ${mine(w.pd || w.ps) && (w.pd || !w.st) ? `<button class="btn ghost small" id="pUndo">${w.pd ? '取消撿好（按錯時用）' : '不撿了，放回待撿貨'}</button>` : ''}</div>`}</div>`}
     <div class="card" id="packCard"><b>${me.guest ? '檢查包裝' : '② 檢查包裝'}</b>
       ${me.guest ? `<div class="muted" style="margin-top:4px">撿貨：${esc(pickLine(w) || '還沒有人撿')}</div>${w.place ? `<div class="banner note">📦 貨放在：${esc(w.place)}</div>` : ''}` : ''}
       ${w.dn ? `<div class="banner ok" style="margin:6px 0">✓ ${esc(whoOf(w.dn))} ${fmtTime(w.dn.at)} 完成</div>` : ''}
@@ -1263,13 +1265,14 @@ function renderBatch(app, b){
   };
   const on = (id, fn) => { const el = $(id); if(el) el.onclick = async () => { el.disabled = true; try{ await fn(); }finally{ el.disabled = false; } }; };
   const undo = (f, k, v) => ({f, k, val: null, expect: v});
+  const mv = w.old ? [{f: 'picked', k: 'start', val: {...w.old}}, undo('placed', 'start', w.old)] : [];   // 舊批次：把「開始」搬成撿貨開始
   on('#pStart', () => mark([{f: 'picked', k: 'start', val: stamp()}], {action: 'batchPickStart'}, `已記錄：你來撿 ${b.code}`));
   on('#pSolo', async () => {   // 先搶到撿貨才寫後面的，免得跟別人混在一起
     if(await mark([{f: 'picked', k: 'start', val: stamp()}], {action: 'batchPickStart', solo: true}))
       await mark([{f: 'picked', k: 'done', val: {...stamp(), solo: true}}, {f: 'placed', k: 'start', val: stamp()}], {action: 'batchSolo'}, `已記錄：${b.code} 撿貨、包裝都是你`);
   });
-  on('#pDone', () => openBatchPlace(b, w, '撿好了，交給包裝', () => mark([{f: 'picked', k: 'done', val: stamp()}], {action: 'batchPickDone'}, `${b.code} 已交給包裝`)));
-  on('#pOpen', () => openBatchPlace(b, w, '先開放包裝', () => mark([{f: 'picked', k: 'open', val: stamp()}], {action: 'batchPickOpen'}, `${b.code} 可以先包了，全部撿完記得按「撿好了」`)));
+  on('#pDone', () => openBatchPlace(b, w, '撿好了，交給包裝', () => mark([...mv, {f: 'picked', k: 'done', val: stamp()}], {action: 'batchPickDone'}, `${b.code} 已交給包裝`)));
+  on('#pOpen', () => openBatchPlace(b, w, '先開放包裝', () => mark([...mv, {f: 'picked', k: 'open', val: stamp()}], {action: 'batchPickOpen'}, `${b.code} 可以先包了，全部撿完記得按「撿好了」`)));
   on('#pPlace', () => openBatchPlace(b, w, '儲存', async () => true));
   on('#pUndo', () => {
     if(w.pd){
@@ -1279,7 +1282,7 @@ function renderBatch(app, b){
       return mark(ops, {action: 'batchPickUndo', of: w.pd.by}, '已取消撿好');
     }
     if(!confirm(`確定不撿 ${b.code}？會放回待撿貨，讓別人來撿。`)) return;
-    return mark([undo('picked', 'start', w.ps), ...(w.po ? [undo('picked', 'open', w.po)] : [])], {action: 'batchPickRelease', of: w.ps.by}, '已放回待撿貨');
+    return mark([w.old ? undo('placed', 'start', w.old) : undo('picked', 'start', w.ps), ...(w.po ? [undo('picked', 'open', w.po)] : [])], {action: 'batchPickRelease', of: w.ps.by}, '已放回待撿貨');
   });
   on('#bStart', () => mark([{f: 'placed', k: 'start', val: stamp()}], {action: 'batchStart'}, `已記錄：你開始包 ${b.code}`));
   on('#bUnstart', () => { if(confirm(`確定取消 ${b.code} 的開始包裝？`)) return mark([undo('placed', 'start', w.st)], {action: 'batchStartUndo', of: w.st.by}, '已取消開始'); });
@@ -2036,7 +2039,7 @@ async function downloadStaffStats(t, all, mark = true){
   const bsheet = [['批次', '大組', '每單內容', '單數', '單序', '物流', '撿貨人', '撿貨開始', '撿好時間', '撿貨耗時（分）', '貨放哪裡', '包裝開始人', '包裝開始', '包裝完成人', '包裝完成', '包裝耗時（分）', '狀態', '問題', '斷點進度']];
   const cpsheet = [['批次', '單序起', '單序迄', '單數', '人員', '帳號', '時間', '狀態']];
   bs.forEach(b => {
-    const st = (b.placed || {}).start, dn = (b.checked || {}).done, w = bState(b), is = bIssues(b);
+    const w = bState(b), {st, dn} = w, is = bIssues(b);
     if(st) person(st);
     if(dn) person(dn).bN++;
     // 每單算給記斷點的人；沒有斷點的，完成後算給按完成的人（多人分段包時，不會全部算給最後按的人）
