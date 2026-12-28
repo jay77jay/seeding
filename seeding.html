@@ -230,7 +230,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-21-1 撿貨／播種／檢查的勾只有本人能取消（老闆誤把同仁撿好的取消掉）；任務發布者和 Hub 管理員可以代為取消，要先確認，log 記 action:'markUndo'（of／ofName＝原本勾的人）。
      打勾改用 transaction（api.mark）：先查最新紀錄，別人已經勾了就保留對方的，不會蓋掉名字。這只是防誤點，firestore.rules 沒有鎖。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-28-2';
+const SEED_VERSION = '2026-12-28-3';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -420,6 +420,7 @@ function fireApi(){
     async getProcPins(cid){ const d = await db.collection('pack_proc_pins').doc(cid).get(); return (d.exists && d.data().names) || []; },
     pinProc(cid, name, on){ return db.collection('pack_proc_pins').doc(cid).set({names: on ? FV.arrayUnion(name) : FV.arrayRemove(name), updatedAt: Date.now(), updatedBy: me.email}, {merge: true}); },
     setPackSettings(patch){ return db.collection('pack_settings').doc('config').set(patch, {merge: true}); },
+    ...reportApi(db),   // 今日回報（試算）
   };
 }
 
@@ -473,6 +474,7 @@ function demoApi(){
   const packs = {old1: {taskId: 'old1', taskName: '暮雨 1205', project: '暮雨', wh: '汐止倉', status: 'open', expected: {超商: 20, 蝦皮: 0, 宅配: 8}, updatedAt: Date.now() - 864e5 * 3,
     entries: {e1: {ship: '超商', items: {boxM: 15, boxL: 5, bub: 6}, by: 'x@test', byName: '臨時工', at: Date.now() - 864e5 * 3}, e2: {ship: '宅配', items: {boxXL: 6, boxSA: 2, bubCol: 3}, by: 'x@test', byName: '臨時工', at: Date.now() - 864e5 * 3}}}};
   let packSettings = {registrars: []};
+  window.__demoRep = {ship: {vendors: ['家物市', '極勁'], channels: ['7-11', '全家', '蝦皮', '新竹', '黑貓', '未處理', '取消'], data: {家物市: {'7-11': 2}}}, recs: [{cid: 'c3', cname: '家物市', items: [{name: '訂單處理費', qty: 2}]}], sets: {}};
   window.__demo = {task, rounds, emit, setPref, locDocs, newTask};   // __demo.setPref('me@test', '東門倉') 模擬在 Hub 換倉
   return {
     onAuth(cb){ authCb = cb; setTimeout(() => cb(joinDemo ? guestUser : {email:'me@test', displayName:'測試員'}), 0); },
@@ -532,6 +534,12 @@ function demoApi(){
       ['品檢QC(15-20秒)', '加工'], ['貼標放DM', '加工'], ['剪標', '加工'], ['換袋', '加工'],
       ...(cid === 'c3' ? [['氣泡紙', '耗材'], ['加工-強力氣泡紙(氣泡柱)', '加工']] : cid === 'c5' ? [['氣泡紙小(1罐)', '耗材'], ['氣泡袋中(2~3罐)', '耗材'], ['氣泡袋大(4罐以上)', '耗材']] : [])].filter(([n]) => !(cid === 'c5' && n === '強力氣泡紙')).map(([name, category], i) => ({id: cid + i, name, category, order: i})); },
     async setPackSettings(patch){ packSettings = {...packSettings, ...patch}; },
+    // 今日回報示範：通路、工序手填的假資料；__demoRep 可以改
+    async repShip(){ const r = window.__demoRep; return JSON.parse(JSON.stringify(r.ship)); },
+    async repRecords(){ return JSON.parse(JSON.stringify(window.__demoRep.recs)); },
+    async repPacks(){ return Object.values(packs).map(d => JSON.parse(JSON.stringify(d))); },
+    async repSettings(){ return JSON.parse(JSON.stringify(window.__demoRep.sets)); },
+    async saveRepSetting(cid, patch){ const o = window.__demoRep.sets[cid] = window.__demoRep.sets[cid] || {}; Object.entries(patch).forEach(([k, v]) => { o[k] = v && typeof v === 'object' ? {...(o[k] || {}), ...v} : v; }); },
   };
 }
 
@@ -802,14 +810,14 @@ const taskShips = (t, rs) => (t.ships && t.ships.length ? t.ships : [...new Set(
 /* ================= 畫面 ================= */
 function setHeader(title, back){
   const g = me && me.guest;
-  $('#title').textContent = title; $('#backBtn').hidden = !back || (g && S.view === 'task'); $('#flagBtn').hidden = g || (me && me.viewer) || !S.taskId || ['login', 'tasks', 'pack', 'packs'].includes(S.view);
+  $('#title').textContent = title; $('#backBtn').hidden = !back || (g && S.view === 'task'); $('#flagBtn').hidden = g || (me && me.viewer) || !S.taskId || ['login', 'tasks', 'pack', 'packs', 'report'].includes(S.view);
 }
 $('#backBtn').onclick = () => {
   if(S.view === 'item' || S.view === 'slot' || S.view === 'check'){ S.view = 'round'; S.itemKey = null; S.slot = null; }
   else if(S.view === 'round'){ S.view = 'task'; S.rid = null; }
   else if(S.view === 'batch'){ S.view = 'task'; S.bid = null; S.bq = ''; }
   else if(S.view === 'pack'){ if(S.packFrom === 'packs'){ openPacks(); return; } S.view = 'task'; S.pf = null; }
-  else if(S.view === 'packs'){ openTasks(); return; }
+  else if(S.view === 'packs' || S.view === 'report'){ openTasks(); return; }
   else if(S.view === 'task' || S.view === 'locs'){ openTasks(); return; }
   render(); window.scrollTo(0, 0);
 };
@@ -827,6 +835,7 @@ function render(){
   if(S.view === 'tasks') return renderTasks(app);
   if(S.view === 'locs') return renderLocs(app);
   if(S.view === 'packs') return renderPacks(app);
+  if(S.view === 'report') return renderReport(app);
   if(S.view === 'pack' && S.packFrom === 'packs') return renderPack(app);
   if(!S.task){ app.innerHTML = '<div class="card muted">讀取中…</div>'; return; }
   if(S.view === 'task') return renderTask(app);
@@ -925,7 +934,7 @@ function renderTasks(app){
       <div style="font-size:17px">📍 <b>${me.wh ? esc(me.wh) : '未選倉庫'}</b>${me.warehouses.length > 1 ? ' <button class="btn ghost small" id="swWh" style="display:inline-block;width:auto;padding:2px 10px;font-size:13px">切換</button>' : ''}</div></div>
       <button class="btn ghost small" id="logout" style="flex:none">登出</button></div>
     ${pushBell()}
-    ${me.packReg ? `<button class="btn ghost" id="packsBtn" style="margin-bottom:10px">📋 包材待登記</button>` : ''}
+    ${me.packReg ? `<button class="btn ghost" id="packsBtn" style="margin-bottom:10px">📋 包材待登記</button><button class="btn ghost" id="repBtn" style="margin-bottom:10px">📊 今日回報（試算）</button>` : ''}
     ${me.locMgr && me.wh ? `<button class="btn ghost" id="locMgr" style="margin-bottom:10px">📦 ${esc(me.wh)}商品位置管理${S.loc.wh === me.wh && S.loc.fix.size ? `（${S.loc.fix.size} 筆待修正）` : ''}</button>` : ''}
     ${nBig ? `<div class="seg"><button data-lt="daily" class="${tab === 'daily' ? 'on' : ''}">日常出貨（${open.length - nBig}）</button><button data-lt="big" class="${tab === 'big' ? 'on' : ''}">大型專案（${nBig}）</button></div>` : ''}
     <div class="list">${list.map(t => { const asg = (t.assignees || []).includes(me.email), ships = taskShips(t, []);
@@ -944,6 +953,7 @@ function renderTasks(app){
   const sw = $('#swWh'); if(sw) sw.onclick = () => chooseWh(openTasks);
   const lm = $('#locMgr'); if(lm) lm.onclick = () => openLocs();
   const pk = $('#packsBtn'); if(pk) pk.onclick = () => openPacks();
+  const rb = $('#repBtn'); if(rb) rb.onclick = () => openReport();
   const pb = $('#pushBell'); if(pb) pb.onclick = pushDialog;
   app.querySelectorAll('[data-lt]').forEach(b => b.onclick = () => { S.listTab = b.dataset.lt; try{ localStorage.setItem('seedListTab', S.listTab); }catch(e){} render(); });
 }
@@ -2414,6 +2424,219 @@ function packSheet(d){
   packErpLines(d).forEach(([a, b]) => rows.push([a, b]));
   rows.push([], [d.status === 'registered' ? `已登記 ERP：${d.registeredByName || d.registeredBy || ''} ${fullTime(d.registeredAt)}` : '還沒登記 ERP']);
   return rows;
+}
+
+/* ================= 今日回報（試算版，v2026-12-28-3）=================
+   把播種任務、包材紀錄算成「出貨通路紀錄」和「工序計費」要填的數字，跟現在手填的並排比對。
+   試算版只讀不寫：不會動到通路（warehouses/{倉名}/data/{日期}）和工序（records）。唯一會存的是各家設定 report_settings/{ERP 客戶 cid}：
+     wh、cname、fee（訂單處理費算法 order｜split｜mart｜none，沒設＝自動判斷）、carrier（只寫「宅配」時算哪個通路）、label（託運單來源 cust＝客戶提供要收｜own＝公司客代不收）、
+     src{任務id: cust|own}（個別任務改）、noPack（包材用別的工具算）、map{包材名稱: ERP 工序名}、updatedAt/By
+   日期：訂單處理費算收單日（任務名稱的 MMDD，沒有才用發布日）；通路、包材、寄件處理、宅配處理費算完成日（doneDay）。
+   任務刪掉了、或繪馬梨工具做的（src huimali-out）只剩包材紀錄：用 expected（超商／蝦皮／宅配）比到大類。 */
+function reportApi(db){
+  const sv = {source: 'server'}, wdoc = wh => db.collection('warehouses').doc(wh);   // 比對一定要最新的，不用手機裡的暫存
+  return {
+    async repShip(wh, date){ const [d, m] = await Promise.all([wdoc(wh).collection('data').doc(date).get(sv), wdoc(wh).collection('meta').doc('config').get(sv)]);
+      const x = m.exists ? m.data() : {}; return {data: d.exists ? d.data() : {}, vendors: x.vendors || [], channels: x.channels || []}; },
+    async repRecords(wh, date){ const ws = await db.collection('warehouses').where('name', '==', wh).limit(1).get(), w = ws.docs[0]; if(!w) return [];
+      const qs = await db.collection('records').where('wh', '==', w.id).where('date', '==', date).get(sv); return qs.docs.map(d => ({id: d.id, ...d.data()})); },
+    async repPacks(since){ const qs = await db.collection('pack_records').where('updatedAt', '>=', since).get(sv); return qs.docs.map(d => ({...d.data(), taskId: d.id})); },
+    async repSettings(wh){ const qs = await db.collection('report_settings').where('wh', '==', wh).get(sv); return Object.fromEntries(qs.docs.map(d => [d.id, d.data()])); },
+    saveRepSetting(cid, patch){ return db.collection('report_settings').doc(cid).set(patch, {merge: true}); },
+  };
+}
+const twDay = ms => new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Taipei'}).format(new Date(ms));
+const dayShift = (d, n) => twDay(Date.parse(d + 'T12:00:00+08:00') + n * 864e5);
+// 收單日：任務名稱的 MMDD（或 20YYMMDD），離發布日 20 天內才算數（避免抓到「64單」或別的編號）
+function repRecv(name, createdAt){
+  const y0 = +twDay(createdAt).slice(0, 4);
+  for(const m of String(name || '').matchAll(/(?<!\d)(?:20\d\d)?(\d\d)(\d\d)(?!\d)/g)){
+    if(+m[1] < 1 || +m[1] > 12 || +m[2] < 1 || +m[2] > 31) continue;
+    const c = [y0 - 1, y0, y0 + 1].map(y => `${y}-${m[1]}-${m[2]}`).map(d => [d, Math.abs(Date.parse(d + 'T12:00:00+08:00') - createdAt)]).sort((a, b) => a[1] - b[1])[0];
+    if(c[1] <= 20 * 864e5) return c[0];
+  }
+  return twDay(createdAt);
+}
+const REP_KEYS = [[/蝦皮/, '蝦皮'], [/7-?11|7-ELEVEN|統一超商/i, '7-11'], [/全家/, '全家'], [/萊爾富/, '萊爾富'], [/^ok|ok超商|ok店到店/i, 'ok'], [/新竹/, '新竹'], [/黑貓/, '黑貓'], [/順豐|跨境/, '順豐'], [/宅配通/, '宅配通'],
+  [/大榮/, '大榮'], [/郵局|郵政/, '郵局'], [/便利帶/, '便利帶'], [/快遞/, '快遞'], [/自取|面交|自提/, '自取'], [/dhl/i, 'DHL'], [/fedex/i, 'Fedex']];
+const REP_SPECIAL = /^(未處理|取消|併單|拆單)$/;
+const repKey = s => (REP_KEYS.find(([re]) => re.test(String(s || ''))) || [])[1] || '';
+const repCat = k => k === '蝦皮' ? '蝦皮' : ['7-11', '全家', '萊爾富', 'ok', '超商'].includes(k) ? '超商' : '宅配';
+// 從名單找對應：完全相同 → 名單的名字出現在字串裡（取最長）→ 字串出現在名單的名字裡（只有一個才算）
+function repMatch(list, strs){
+  const L = list.map(x => [x, normName(x.name ?? x)]).filter(x => x[1]);
+  const S2 = strs.map(s => normName(String(s || '').replace(/^[^-\s]{2,3}-/, ''))).filter(Boolean);
+  for(const s of S2){ const e = L.find(x => x[1] === s); if(e) return e[0]; }
+  for(const s of S2){ const e = L.filter(x => s.includes(x[1])).sort((a, b) => b[1].length - a[1].length)[0]; if(e) return e[0]; }
+  for(const s of S2){ const e = L.filter(x => x[1].includes(s)); if(e.length === 1) return e[0][0]; }
+  return null;
+}
+// 任務的訂單（取消、確定取消不算；保留不出貨已經包好要算）
+function repOrders(rs){
+  const out = []; let cancel = 0;
+  rs.forEach(r => {
+    if(r.kind === 'batch') bList(r).forEach(o => { const x = (r.issues || {})[o.seq]; if(x && x.type === 'cancel'){ cancel++; return; } out.push({ship: o.ship || r.ship || (r.ships || [])[0] || '', qty: (r.items || []).map(i => Number(i.qty) || 0)}); });
+    else (r.orders || []).forEach(o => { if(basketCheck(r, o).cancel){ cancel++; return; } out.push({ship: shipO(r, o) || '', qty: (o.items || []).map(i => Number(i.qty) || 0)}); });
+  });
+  return {orders: out, cancel};
+}
+/* 包材名稱 → 這家的 ERP 工序名。sure＝名稱完全相同或確認過；只找到一個像的＝先用但要確認；找不到＝空白，不猜 */
+function repProc(label, names, map){
+  if(map && map[label] && names.includes(map[label])) return {name: map[label], sure: true};
+  if(names.includes(label)) return {name: label, sure: true};
+  const pick = f => { const c = names.filter(f); return c.length === 1 ? {name: c[0], sure: false} : null; }, none = {name: '', sure: false};
+  let m;
+  if((m = /^破壞袋\((\d)元\)$/.exec(label))) return pick(n => /破壞袋/.test(n) && n.includes(m[1] + '元')) || none;
+  if((m = /^紙箱 (\w+)$/.exec(label))) return pick(n => /紙箱/.test(n) && new RegExp(`[\\[(]${m[1]}[\\])]`).test(n)) || none;
+  if((m = /^特規([AB])$/.exec(label))) return pick(n => /紙箱/.test(n) && /特規/.test(n) && n.includes(m[1])) || pick(n => /紙箱/.test(n) && /特/.test(n)) || none;
+  if(label === '一般氣泡紙') return pick(n => n === '氣泡紙') || none;
+  if(label === '強力氣泡紙') return pick(n => /強力氣泡紙/.test(n) && !/柱/.test(n)) || none;
+  if((m = /^寄件處理\[(超商|蝦皮)\]\((小|中|大)\)/.exec(label))) return pick(n => /寄件/.test(n) && n.includes(m[1]) && n.includes(`(${m[2]})`)) || none;
+  return none;
+}
+const FEE_TXT = {order: '一張單算一單', split: '分單瓶／2 件以上', mart: '屈臣氏每 30 個一箱、寶雅一個品項一單', none: '不收'};
+const RE_FEE = /^訂單處理費/, RE_HD = /^非俬儲簽約.*處理費/, RE_PACK = /寄件|紙箱|破壞袋|氣泡/;
+/* 純計算：x＝{date, ship{data,vendors,channels}, recs[], custs[{id,name}], procs{cid:[工序名]}, tasks[{id,name,project,client,recv,done,big,orders|null,cancel,exp,pack,src}], sets{cid:設定}} → 每家一筆 */
+function repBuild(x){
+  const G = new Map(), D = x.date, grp = (key, init) => { if(!G.has(key)) G.set(key, {key, cid: '', cname: '', vendor: '', tasks: [], ...init}); return G.get(key); };
+  x.tasks.forEach(t => {
+    const c = x.custs.find(c => c.id === t.cid) || repMatch(x.custs, [t.client, t.project, t.name]), v = repMatch(x.ship.vendors, [c && c.name, t.client, t.project, t.name].filter(Boolean));
+    const g = grp(c ? 'c:' + c.id : 'v:' + (v || t.name), {cid: c ? c.id : '', cname: c ? c.name : ''}); g.vendor = g.vendor || v || ''; g.tasks.push(t);
+  });
+  x.recs.forEach(r => { const g = grp('c:' + r.cid, {cid: r.cid, cname: r.cname}); if(!g.vendor) g.vendor = repMatch(x.ship.vendors, [r.cname]) || ''; });
+  const used = new Set([...G.values()].map(g => g.vendor).filter(Boolean));
+  x.ship.vendors.forEach(v => { if(!used.has(v) && Object.values(x.ship.data[v] || {}).some(n => +n)) grp('v:' + v, {vendor: v}); });
+  return [...G.values()].map(g => repOne(g, x, D)).sort((a, b) => REP_ST[a.st].o - REP_ST[b.st].o || a.title.localeCompare(b.title, 'zh-TW'));
+}
+const REP_ST = {diff: {o: 0, t: '要看', c: 'warn'}, todo: {o: 1, t: '未完成', c: 'wait'}, manual: {o: 2, t: '請自己填', c: ''}, ok: {o: 3, t: '✓ 一致', c: 'ok'}};
+function repOne(g, x, D){
+  const set = x.sets[g.cid] || {}, names = x.procs[g.cid] || [], rows = [], asks = [], notes = [], sum = {}, act = {}, sp = {}, unsure = [];
+  x.recs.filter(r => r.cid === g.cid).forEach(r => (r.items || []).forEach(i => { sum[i.name] = (sum[i.name] || 0) + (i.isOpen ? 1 : Number(i.qty) || 0); }));
+  Object.entries(x.ship.data[g.vendor] || {}).forEach(([c, n]) => { n = parseInt(n) || 0; if(!n) return; if(REP_SPECIAL.test(c)) sp[c] = n; else { const k = repKey(c) || c; act[k] = (act[k] || 0) + n; } });
+  const T = g.tasks.filter(t => !t.big), big = g.tasks.filter(t => t.big), done = T.filter(t => t.done === D), recv = T.filter(t => t.recv === D), open = recv.filter(t => t.done !== D);
+  const row = (sec, label, exp, a, note = '') => rows.push({sec, label, exp, act: a, ok: exp === a, note});
+  const out = {...g, title: g.vendor || g.cname || g.key.slice(2), rows, asks, notes, unsure, open, big, sp, set, names, feeMode: '', srcTasks: []};
+  if(big.length) notes.push(`大型專案不在這裡算，請自己填：${big.map(t => t.name).join('、')}`);
+  if(!T.length){ out.st = 'manual'; if(!big.length) notes.push('沒有播種任務，請自己填。'); return out; }
+  if(!g.cid) asks.push('找不到對應的 ERP 客戶，工序沒辦法比對。');
+  if(!g.vendor) asks.push('通路頁找不到這家廠商，請先到通路頁新增。');
+  // ---- 通路（完成日）
+  if(done.length && g.vendor){
+    const E = {}; let unk = 0; const coarse = done.some(t => !t.orders);
+    const add = (k, n) => { if(n) E[k] = (E[k] || 0) + n; };
+    done.forEach(t => { if(!t.orders){ Object.entries(t.exp || {}).forEach(([c, n]) => add(c, n)); return; }
+      t.orders.forEach(o => { const k = repKey(o.ship) || repKey(set.carrier); if(!k) unk++; add(coarse ? repCat(k) : k || '宅配', 1); }); });
+    const fold = (m, all) => { const r = {}; Object.entries(m).forEach(([k, n]) => { const c = all || repCat(k) === '宅配' ? repCat(k) : k; r[c] = (r[c] || 0) + n; }); return r; };
+    const e = coarse ? fold(E, true) : unk ? fold(E) : E, a = coarse ? fold(act, true) : unk ? fold(act) : act;
+    [...new Set([...Object.keys(e), ...Object.keys(a)])].forEach(k => row('通路', k, e[k] || 0, a[k] || 0));
+    if(unk && !coarse) asks.push(`有 ${unk} 單只寫「宅配」或空白，請在下面選預設物流。`);
+    const old = done.filter(t => t.recv < D); if(old.length) notes.push(`含${old.map(t => ` ${+t.recv.slice(5, 7)}/${+t.recv.slice(8)} 收的「${t.name}」${t.n} 單`).join('、')}`);
+  }
+  if(Object.keys(sp).length) notes.push('通路另外填了：' + Object.entries(sp).map(([k, n]) => `${k} ${n}`).join('、'));
+  const cx = T.reduce((n, t) => n + (t.cancel || 0), 0); if(cx) notes.push(`播種取消 ${cx} 單（沒有算進去）`);
+  if(open.length) notes.push(`還沒完成：${open.map(t => `${t.name}（${t.n} 單）`).join('、')}，通路先算「未處理」`);
+  if(g.cid && names.length){
+    // ---- 訂單處理費（收單日）
+    const fees = names.filter(n => RE_FEE.test(n)), one = fees.find(n => /單瓶|單件/.test(n)), many = fees.find(n => /2件以上|多件/.test(n));
+    const mart = recv.some(t => /屈臣氏|寶雅/.test(t.name + t.project)), mode = out.feeMode = set.fee || (!fees.length ? 'none' : one && many ? 'split' : mart ? 'mart' : 'order');
+    const actFee = Object.entries(sum).filter(([n]) => RE_FEE.test(n)).reduce((a, [, n]) => a + n, 0), noDet = recv.filter(t => !t.orders);
+    if(recv.length && mode !== 'none'){
+      if(mode !== 'order' && noDet.length) asks.push(`「${noDet.map(t => t.name).join('、')}」只剩包材紀錄，沒有訂單明細，訂單處理費請自己看。`);
+      else if(mode === 'split'){ let a = 0, b = 0; recv.forEach(t => t.orders.forEach(o => o.qty.reduce((p, q) => p + q, 0) > 1 ? b++ : a++)); if(a || sum[one]) row('訂單處理費', one, a, sum[one] || 0); if(b || sum[many]) row('訂單處理費', many, b, sum[many] || 0); }
+      else {
+        let n = 0; const why = [];
+        recv.forEach(t => { let k = t.n; const s = t.name + t.project;
+          if(mode === 'mart'){ if(/退回/.test(s)){ k = t.n; why.push('退回的一起包裝算一單'); } else if(/屈臣氏/.test(s)){ k = t.orders.reduce((a, o) => a + o.qty.reduce((p, q) => p + Math.ceil(q / 30), 0), 0); why.push(`屈臣氏 ${k} 箱（每 30 個一箱）`); } else if(/寶雅/.test(s)){ k = t.orders.reduce((a, o) => a + o.qty.length, 0); why.push(`寶雅 ${k} 個品項`); } }
+          if(t.src === 'huimali-out' && sp['併單']){ k += sp['併單']; why.push(`含併單 ${sp['併單']}（看通路填的）`); }
+          n += k; });
+        row('訂單處理費', fees.includes('訂單處理費') ? '訂單處理費' : fees[0], n, actFee, why.join('、'));
+      }
+    }
+    // ---- 宅配處理費（完成日）：託運單是客戶提供的才收
+    const hd = names.find(n => RE_HD.test(n)), isHome = o => { const k = repKey(o.ship) || repKey(set.carrier); return repCat(k) === '宅配' && k !== '自取'; };
+    if(hd){ let n = 0, ask = 0; done.forEach(t => { const h = t.orders ? t.orders.filter(isHome).length : (t.exp || {}).宅配 || 0; if(!h) return; const v = (set.src || {})[t.id] || set.label || ''; out.srcTasks.push({id: t.id, name: t.name, n: h, v: (set.src || {})[t.id] || ''}); if(!v) ask += h; else if(v === 'cust') n += h; });
+      const a = Object.entries(sum).filter(([k]) => RE_HD.test(k)).reduce((p, [, q]) => p + q, 0);
+      if(ask) asks.push(`有 ${ask} 單宅配，請在下面選託運單是誰產生的（客戶提供的才收處理費${a ? `；現在登記了 ${a}` : ''}）。`); else if(n || a) row('宅配處理費', hd, n, a); }
+    // ---- 包材、寄件處理（完成日）
+    const L = {}; let nop = [];
+    done.forEach(t => { const ls = t.pack && packEntries(t.pack).length ? packErpLines(t.pack) : null; if(!ls){ nop.push(t.name); return; } ls.forEach(([k, q]) => { L[k] = (L[k] || 0) + q; }); });
+    const P = {}; Object.entries(L).forEach(([k, q]) => { const r = repProc(k, names, set.map); if(!r.sure) unsure.push({label: k, q, name: r.name}); if(r.name) P[r.name] = (P[r.name] || 0) + q; });
+    Object.entries(P).forEach(([k, q]) => row('包材與工序', k, q, sum[k] || 0));
+    const lost = unsure.filter(u => !u.name); if(lost.length) asks.push(`${lost.map(u => `「${u.label}」${u.q} 個`).join('、')} 找不到對應的 ERP 工序，請在下面選。`);
+    if(set.noPack) notes.push('包材用別的工具算，請自己填。');
+    else {
+      if(nop.length) asks.push(`包材還沒填：${nop.join('、')}`);
+      if(done.length) Object.entries(sum).forEach(([k, q]) => { if(q && RE_PACK.test(k) && !(k in P)) row('包材與工序', k, 0, q, '播種沒有這一項'); });
+    }
+    const oth = Object.entries(sum).filter(([k, q]) => q && !rows.some(r => r.label === k) && !RE_FEE.test(k) && !RE_HD.test(k) && !(RE_PACK.test(k) && !set.noPack)); if(oth.length) notes.push('工序另外登記了：' + oth.map(([k, q]) => `${k}×${q}`).join('、'));
+  } else if(g.cid) asks.push('這家在 ERP 沒有工序。');
+  out.nDiff = rows.filter(r => !r.ok).length;
+  out.st = open.length ? 'todo' : out.nDiff || asks.length ? 'diff' : 'ok';
+  return out;
+}
+// ---- 讀資料（一次約 300～500 筆：當天任務的波次、包材紀錄、工序、通路、有活動的客戶工序）
+async function repLoad(wh, date){
+  const [ship, recs, custs, packs, sets] = await Promise.all([api.repShip(wh, date), api.repRecords(wh, date), ERP.custs[wh] || api.erpCusts(wh), api.repPacks(Date.parse(date + 'T00:00:00+08:00') - 7 * 864e5), api.repSettings(wh)]);
+  ERP.custs[wh] = custs;
+  const pk = new Map(packs.filter(p => p.wh === wh).map(p => [p.taskId, p])), tasks = [];
+  const mine = S.tasks.filter(t => t.wh === wh).map(t => ({t, recv: repRecv(t.name, t.createdAt), done: t.doneDay ? String(t.doneDay).replace(/^(\d{4})(\d\d)(\d\d)$/, '$1-$2-$3') : ''})).filter(z => z.recv === date || z.done === date);
+  await Promise.all(mine.map(async ({t, recv, done}) => {
+    const b = isBig(t), o = b ? {orders: [], cancel: 0} : repOrders(await api.getRounds(t.id)), p = pk.get(t.id);
+    tasks.push({id: t.id, name: t.name || '', project: t.project || '', client: t.client || '', cid: (p && p.cid) || '', recv, done, big: b, orders: o.orders, n: o.orders.length, cancel: o.cancel, pack: p});
+  }));
+  const ids = new Set(S.tasks.map(t => t.id));
+  pk.forEach((p, id) => { if(ids.has(id)) return; const at = Math.min(...packEntries(p).map(e => e.at || 9e15), p.updatedAt || 9e15), recv = repRecv(p.taskName, at); if(recv !== date) return;
+    const n = PACK_CH.reduce((a, c) => a + ((p.expected || {})[c] || 0), 0), T = packTotals(p), full = packEntries(p).length && PACK_CH.every(c => T[c].outer >= ((p.expected || {})[c] || 0));
+    tasks.push({id, name: p.taskName || id, project: p.project || '', client: '', cid: p.cid || '', recv, done: full || p.status === 'registered' ? recv : '', big: !!p.big, orders: null, n, cancel: 0, exp: p.expected || {}, pack: p, src: p.src || ''}); });
+  tasks.sort((a, b) => a.name.localeCompare(b.name, 'zh-TW', {numeric: true}));
+  const x = {date, ship, recs, custs, tasks, sets, procs: {}}, cids = new Set(repBuild(x).filter(g => g.cid && g.tasks.length).map(g => g.cid));
+  await Promise.all([...cids].map(async c => { ERP.procs[c] = ERP.procs[c] || await api.erpProcs(c); x.procs[c] = ERP.procs[c].map(p => p.name).filter(Boolean); }));
+  return x;
+}
+async function openReport(date){
+  if(S.unsub){ S.unsub(); S.unsub = null; }
+  stopPack(); S.taskId = null; S.task = null; S.view = 'report';
+  const keep = S.rep && S.rep.date === date ? S.rep : null, R = S.rep = {date: date || twDay(Date.now()), wh: me.wh, x: keep && keep.x, open: keep ? keep.open : new Set(), det: keep ? keep.det : new Map(), err: '', busy: true};
+  render(); if(!keep) window.scrollTo(0, 0);
+  try{ R.x = await repLoad(R.wh, R.date); R.at = Date.now(); }catch(e){ R.err = e.message; }
+  R.busy = false; if(S.rep === R && S.view === 'report') render();
+}
+function renderReport(app){
+  setHeader('今日回報（試算）', true);
+  const R = S.rep, gs = R.x ? repBuild(R.x) : [], cnt = k => gs.filter(g => g.st === k).length, sel = (attr, v, opts) => `<select ${attr} style="width:100%;padding:8px;font-size:15px;border:1px solid var(--line);border-radius:8px;background:#fff">${opts.map(([a, b]) => `<option value="${esc(a)}" ${a === v ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select>`;
+  const table = g => { let sec = ''; return `<table class="lt" style="margin-top:8px"><tr><th>項目</th><th style="text-align:right">系統算</th><th style="text-align:right">現在填的</th><th></th></tr>${g.rows.map(r => { const h = r.sec !== sec ? `<tr><td colspan="4" style="font-weight:700;color:var(--steel);padding-top:10px">${esc(sec = r.sec)}</td></tr>` : '';
+    return h + `<tr${r.ok ? '' : ' style="background:var(--warn-bg)"'}><td>${esc(r.label)}${r.note ? `<div class="muted">${esc(r.note)}</div>` : ''}</td><td style="text-align:right;font-weight:700">${r.exp}</td><td style="text-align:right;font-weight:700">${r.act}</td><td style="white-space:nowrap">${r.ok ? '✓' : `差 ${r.act - r.exp > 0 ? '+' : ''}${r.act - r.exp}`}</td></tr>`; }).join('')}</table>`; };
+  const setup = (g, i) => !g.cid || !g.tasks.some(t => !t.big) ? '' : `<details class="grp" data-det="${i}" ${R.det.get(g.key) ?? (g.unsure.length || g.asks.length) ? 'open' : ''}><summary>這家的設定</summary>
+    <label class="muted">訂單處理費怎麼算${sel(`data-set="${i}|fee"`, g.set.fee || '', [['', `自動判斷（${FEE_TXT[g.feeMode] || '—'}）`], ...Object.entries(FEE_TXT)])}</label>
+    <label class="muted">只寫「宅配」或空白的，算哪個通路${sel(`data-set="${i}|carrier"`, g.set.carrier || '', [['', '— 還沒設定 —'], ...R.x.ship.channels.filter(c => !REP_SPECIAL.test(c) && repCat(repKey(c)) === '宅配').map(c => [c, c])])}</label>
+    ${g.names.some(n => RE_HD.test(n)) ? `<label class="muted">宅配託運單通常是誰產生的${sel(`data-set="${i}|label"`, g.set.label || '', [['', '— 還沒設定 —'], ['cust', '客戶提供 → 要收處理費'], ['own', '公司客代 → 不收']])}</label>
+      ${g.srcTasks.map((t, k) => `<label class="muted">　只改這個任務：${esc(t.name)}（宅配 ${t.n} 單）${sel(`data-src="${i}|${k}"`, t.v, [['', '照上面的設定'], ['cust', '客戶提供 → 要收'], ['own', '公司客代 → 不收']])}</label>`).join('')}` : ''}
+    <label class="chk" style="margin-top:8px"><input type="checkbox" data-nopack="${i}" ${g.set.noPack ? 'checked' : ''}>包材用別的工具算（不提醒沒填包材）</label>
+    ${g.unsure.length ? `<div style="margin-top:10px"><b>包材名稱對應</b><div class="muted">左邊是播種的名稱，右邊是這家在 ERP 的工序。確認一次就會記住。</div>
+      ${g.unsure.map((u, k) => `<label class="muted">${esc(u.label)}（${u.q} 個）${sel(`data-map="${i}|${k}"`, u.name, [['', '— 請選工序 —'], ...g.names.map(n => [n, n])])}</label>`).join('')}
+      <button class="btn sec small" data-mapok="${i}" style="margin-top:8px">對應都正確，記住</button></div>` : ''}</details>`;
+  app.innerHTML = `<div class="banner info">試算版：只比對，不會寫進通路和工序，數字不對請照舊到原本的頁面改。</div>
+    <div class="row" style="margin-bottom:10px"><button class="btn ghost small" id="rpPrev" style="flex:none" aria-label="前一天">‹</button><input type="date" id="rpDate" value="${esc(R.date)}" style="padding:8px;border:1px solid var(--line);border-radius:8px;min-width:0"><button class="btn ghost small" id="rpNext" style="flex:none" aria-label="後一天">›</button><button class="btn ghost small" id="rpLoad" style="flex:none" ${R.busy ? 'disabled' : ''}>重新讀取</button></div>
+    ${R.err ? `<div class="banner cancel" style="font-size:16px">讀取失敗：${esc(R.err)}。下面的數字可能不是最新的，請按「重新讀取」。</div>` : ''}
+    ${R.busy ? '<div class="card muted">讀取中…</div>' : ''}
+    ${R.x ? `<div class="card" id="rpSum"><b>${esc(R.wh)}</b>・${Object.entries(REP_ST).map(([k, s]) => `${s.t} ${cnt(k)} 家`).join('・')}${R.at ? `<div class="muted">${fmtTime(R.at)} 讀取</div>` : ''}</div>` : ''}
+    <div class="list">${gs.map((g, i) => { const op = R.open.has(g.key), bad = g.rows.filter(r => !r.ok);
+      return `<div class="card" style="margin:0" data-g="${esc(g.key)}"><div class="row" data-tog="${i}" style="cursor:pointer"><div><b style="font-size:17px">${esc(g.title)}</b>${g.cname && g.cname !== g.title ? ` <span class="muted">ERP：${esc(g.cname)}</span>` : ''}
+        <div class="muted">${g.tasks.length ? `${g.tasks.length} 個任務` : '沒有播種任務'}${bad.length ? `・<span style="color:var(--warn)">${bad.length} 項不一樣</span>` : ''}${g.unsure.length ? `・${g.unsure.length} 個名稱要確認` : ''}</div></div><span class="pill ${REP_ST[g.st].c}" style="flex:none">${REP_ST[g.st].t}</span></div>
+        ${op ? `${g.asks.map(a => `<div class="banner note">${esc(a)}</div>`).join('')}${g.rows.length ? table(g) : ''}${g.notes.map(n => `<div class="muted" style="margin-top:6px">${esc(n)}</div>`).join('')}${me.viewer ? '' : setup(g, i)}` : ''}</div>`; }).join('') || (R.x && !R.busy ? '<div class="card muted">這天沒有任何資料。</div>' : '')}</div>`;
+  $('#rpPrev').onclick = () => openReport(dayShift(R.date, -1)); $('#rpNext').onclick = () => openReport(dayShift(R.date, 1)); $('#rpLoad').onclick = () => openReport(R.date);
+  $('#rpDate').onchange = e => { if(e.target.value) openReport(e.target.value); };
+  app.querySelectorAll('[data-tog]').forEach(b => b.onclick = () => { const k = gs[+b.dataset.tog].key; R.open.has(k) ? R.open.delete(k) : R.open.add(k); render(); });
+  app.querySelectorAll('[data-det]>summary').forEach(s => s.onclick = () => R.det.set(gs[+s.parentNode.dataset.det].key, !s.parentNode.open));   // 改完設定重畫時不要自己收起來
+  const save = async (g, patch) => {
+    R.det.set(g.key, true);
+    try{ await api.saveRepSetting(g.cid, {...patch, wh: R.wh, cname: g.cname, updatedAt: Date.now(), updatedBy: me.email}); }catch(e){ toast('設定存不進去：' + e.message, 5000); render(); return; }
+    const o = R.x.sets[g.cid] = {...(R.x.sets[g.cid] || {})}; Object.entries(patch).forEach(([k, v]) => { o[k] = v && typeof v === 'object' ? {...(o[k] || {}), ...v} : v; }); toast('已記住'); if(S.rep === R && S.view === 'report') render();
+  };
+  app.querySelectorAll('[data-set]').forEach(s => s.onchange = () => { const [i, k] = s.dataset.set.split('|'); save(gs[+i], {[k]: s.value}); });
+  app.querySelectorAll('[data-src]').forEach(s => s.onchange = () => { const [i, k] = s.dataset.src.split('|'); save(gs[+i], {src: {[gs[+i].srcTasks[+k].id]: s.value}}); });
+  app.querySelectorAll('[data-nopack]').forEach(s => s.onchange = () => save(gs[+s.dataset.nopack], {noPack: s.checked}));
+  app.querySelectorAll('[data-mapok]').forEach(b => b.onclick = () => { const i = +b.dataset.mapok, m = {}; app.querySelectorAll(`[data-map^="${i}|"]`).forEach(s => { if(s.value) m[gs[i].unsure[+s.dataset.map.split('|')[1]].label] = s.value; }); if(!Object.keys(m).length) return toast('還沒選工序'); save(gs[i], {map: m}); });
 }
 
 /* ================= 異動：取消／優先 ================= */
