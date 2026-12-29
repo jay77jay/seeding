@@ -234,6 +234,8 @@ const SEED_VERSION = '2026-12-29-1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
+// 今日回報「一鍵送出」還在開發：只有示範模式加 &send=1 才看得到。試算連續 3 個工作天沒問題、跟 Melvin 說過之後才打開
+const REP_SEND = DEMO && new URLSearchParams(location.search).has('send');
 const PER_FACE = 25, COLS = 5, RECENT = 30 * 60 * 1000;
 $('#ver').textContent = 'v' + SEED_VERSION + (DEMO ? ' 測試' : '');
 
@@ -249,7 +251,7 @@ const api = DEMO ? demoApi() : fireApi();
 const ALL_WH = ['松江倉','承德倉','信義倉','東門倉','汐止倉','南京倉','中和倉'];   // 訪客可以看任何倉（規則允許讀全部播種任務）
 /* v2026-11-30-11 訪客（me.viewer）只能看：所有寫入一律擋下（規則也會擋，這裡先擋免得畫面先變了又跳回） */
 const VIEWER_MSG = '訪客只能看，不能修改';
-['join', 'updateRound', 'mark', 'updateTask', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setSettings', 'addLog', 'deleteTask', 'savePushSub', 'sendPush', 'savePackEntry', 'deletePackEntry', 'setPackStatus', 'setPackSettings'].forEach(k => {
+['join', 'updateRound', 'mark', 'updateTask', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setSettings', 'addLog', 'deleteTask', 'savePushSub', 'sendPush', 'savePackEntry', 'deletePackEntry', 'setPackStatus', 'setPackSettings', 'saveRepSetting', 'repSend'].forEach(k => {
   const f = api[k]; if(f) api[k] = (...a) => me && me.viewer ? Promise.reject(new Error(VIEWER_MSG)) : f(...a);
 });
 
@@ -532,10 +534,11 @@ function demoApi(){
     async erpCusts(){ return [{id: 'c1', name: '測試專案'}, {id: 'c2', name: '暮雨'}, {id: 'c3', name: '家物市'}, {id: 'c4', name: '極勁'}, {id: 'c5', name: '辣太后'}]; },
     async erpProcs(cid){ return [['訂單處理費', '服務費'], ['破壞袋-4元', '耗材'], ['俬儲紙箱[M](46-60)', '耗材'], ['寄件處理[超商](小)(<60)', '服務費'], ['強力氣泡紙', '耗材'], ['紙板', '耗材'],
       ['品檢QC(15-20秒)', '加工'], ['貼標放DM', '加工'], ['剪標', '加工'], ['換袋', '加工'],
-      ...(cid === 'c3' ? [['氣泡紙', '耗材'], ['加工-強力氣泡紙(氣泡柱)', '加工']] : cid === 'c5' ? [['氣泡紙小(1罐)', '耗材'], ['氣泡袋中(2~3罐)', '耗材'], ['氣泡袋大(4罐以上)', '耗材']] : [])].filter(([n]) => !(cid === 'c5' && n === '強力氣泡紙')).map(([name, category], i) => ({id: cid + i, name, category, order: i})); },
+      ...(cid === 'c3' ? [['氣泡紙', '耗材'], ['加工-強力氣泡紙(氣泡柱)', '加工']] : cid === 'c5' ? [['氣泡紙小(1罐)', '耗材'], ['氣泡袋中(2~3罐)', '耗材'], ['氣泡袋大(4罐以上)', '耗材']] : [])].filter(([n]) => !(cid === 'c5' && n === '強力氣泡紙')).map(([name, category], i) => ({id: cid + i, name, category, order: i, type: 'fixed', price: {訂單處理費: 15, '俬儲紙箱[M](46-60)': 12, '寄件處理[超商](小)(<60)': 5}[name] ?? 10})); },
     async setPackSettings(patch){ packSettings = {...packSettings, ...patch}; },
     // 今日回報示範：通路、工序手填的假資料；__demoRep 可以改
     async repShip(){ const r = window.__demoRep; return JSON.parse(JSON.stringify(r.ship)); },
+    async repSend(x){ const r = window.__demoRep, {vendor, ship, wh, ...rec} = JSON.parse(JSON.stringify(x)); if(r.recs.some(d => d.cid === x.cid)) throw new Error('工序已經有人登記了，沒有送出'); if(Object.values(r.ship.data[vendor] || {}).some(n => parseInt(n))) throw new Error('通路已經有人填了，沒有送出'); r.ship.data[vendor] = ship; r.recs.push(rec); },
     async repRecords(){ return JSON.parse(JSON.stringify(window.__demoRep.recs)); },
     async repPacks(){ return Object.values(packs).map(d => JSON.parse(JSON.stringify(d))); },
     async repSettings(){ return JSON.parse(JSON.stringify(window.__demoRep.sets)); },
@@ -2434,11 +2437,11 @@ function packSheet(d){
   return rows;
 }
 
-/* ================= 今日回報（試算版，v2026-12-28-3）=================
+/* ================= 今日回報（試算版，v2026-12-28-3 起）=================
    把播種任務、包材紀錄算成「出貨通路紀錄」和「工序計費」要填的數字，跟現在手填的並排比對。
    試算版只讀不寫：不會動到通路（warehouses/{倉名}/data/{日期}）和工序（records）。唯一會存的是各家設定 report_settings/{ERP 客戶 cid}：
      wh、cname、fee（訂單處理費算法 order｜split｜mart｜none，沒設＝自動判斷）、carrier（只寫「宅配」時算哪個通路）、label（託運單來源 cust＝客戶提供要收｜own＝公司客代不收）、
-     src{任務id: cust|own}（個別任務改）、noPack（包材用別的工具算）、map{包材名稱: ERP 工序名}、updatedAt/By
+     off（任務名稱有「線下」的託運單來源 cust｜own，沒設＝照 label）、src{任務id: cust|own}（個別任務改，最優先）、noPack（包材用別的工具算）、map{包材名稱: ERP 工序名}、updatedAt/By
    日期：訂單處理費算收單日（任務名稱的 MMDD，沒有才用發布日）；通路、包材、寄件處理、宅配處理費算完成日（doneDay）。
    任務刪掉了、或繪馬梨工具做的（src huimali-out）只剩包材紀錄：用 expected（超商／蝦皮／宅配）比到大類。 */
 function reportApi(db){
@@ -2451,6 +2454,20 @@ function reportApi(db){
     async repPacks(since){ const qs = await db.collection('pack_records').where('updatedAt', '>=', since).get(sv); return qs.docs.map(d => ({...d.data(), taskId: d.id})); },
     async repSettings(wh){ const qs = await db.collection('report_settings').where('wh', '==', wh).get(sv); return Object.fromEntries(qs.docs.map(d => [d.id, d.data()])); },
     saveRepSetting(cid, patch){ return db.collection('report_settings').doc(cid).set(patch, {merge: true}); },
+    // 送出一家：通路、工序一起成功或一起失敗。工序格式跟工序計費頁 saveRecord 一樣
+    async repSend(x){
+      const ws = await db.collection('warehouses').where('name', '==', x.wh).limit(1).get(sv), w = ws.docs[0]; if(!w) throw new Error('找不到倉庫 ' + x.wh);
+      const qs = await db.collection('records').where('wh', '==', w.id).where('date', '==', x.date).get(sv);
+      if(qs.docs.some(d => d.data().cid === x.cid)) throw new Error('工序已經有人登記了，沒有送出');
+      const day = wdoc(x.wh).collection('data').doc(x.date), rec = db.collection('records').doc(`rep_${w.id}_${x.date}_${x.cid}`);   // 固定編號：同一家同一天只會有一筆，兩個人同時按也不會重複
+      await db.runTransaction(async b => {
+        const [cur, old] = await Promise.all([b.get(day), b.get(rec)]);
+        if(old.exists) throw new Error('工序已經有人登記了，沒有送出');
+        if(Object.values((cur.data() || {})[x.vendor] || {}).some(n => parseInt(n))) throw new Error('通路已經有人填了，沒有送出');
+        b.set(day, {[x.vendor]: x.ship}, {merge: true});
+        b.set(rec, {wh: w.id, cid: x.cid, cname: x.cname, date: x.date, items: x.items, total: x.total, createdAt: x.createdAt, createdBy: x.createdBy});
+      });
+    },
   };
 }
 const twDay = ms => new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Taipei'}).format(new Date(ms));
@@ -2508,7 +2525,8 @@ const RE_FEE = /^訂單處理費/, RE_HD = /^非俬儲簽約.*處理費/, RE_PAC
 function repBuild(x){
   const G = new Map(), D = x.date, grp = (key, init) => { if(!G.has(key)) G.set(key, {key, cid: '', cname: '', vendor: '', tasks: [], ...init}); return G.get(key); };
   x.tasks.forEach(t => {
-    const c = x.custs.find(c => c.id === t.cid) || repMatch(x.custs, [t.client, t.project, t.name]), v = repMatch(x.ship.vendors, [c && c.name, t.client, t.project, t.name].filter(Boolean));
+    const own = [t.client, t.project, t.name], v0 = repMatch(x.ship.vendors, own);
+    const c = x.custs.find(c => c.id === t.cid) || repMatch(x.custs, own) || (v0 && repMatch(x.custs, [v0])), v = repMatch(x.ship.vendors, [c && c.name, ...own].filter(Boolean));   // 任務名稱帶日期單數對不到 ERP 時，用通路的廠商名再找一次
     const g = grp(c ? 'c:' + c.id : 'v:' + (v || t.name), {cid: c ? c.id : '', cname: c ? c.name : ''}); g.vendor = g.vendor || v || ''; g.tasks.push(t);
   });
   x.recs.forEach(r => { const g = grp('c:' + r.cid, {cid: r.cid, cname: r.cname}); if(!g.vendor) g.vendor = repMatch(x.ship.vendors, [r.cname]) || ''; });
@@ -2516,7 +2534,7 @@ function repBuild(x){
   x.ship.vendors.forEach(v => { if(!used.has(v) && Object.values(x.ship.data[v] || {}).some(n => +n)) grp('v:' + v, {vendor: v}); });
   return [...G.values()].map(g => repOne(g, x, D)).sort((a, b) => REP_ST[a.st].o - REP_ST[b.st].o || a.title.localeCompare(b.title, 'zh-TW'));
 }
-const REP_ST = {diff: {o: 0, t: '要看', c: 'warn'}, todo: {o: 1, t: '未完成', c: 'wait'}, manual: {o: 2, t: '請自己填', c: ''}, ok: {o: 3, t: '✓ 一致', c: 'ok'}};
+const REP_ST = {ready: {o: -1, t: '可以送出', c: 'pri'}, diff: {o: 0, t: '要看', c: 'warn'}, todo: {o: 1, t: '未完成', c: 'wait'}, manual: {o: 2, t: '請自己填', c: ''}, ok: {o: 3, t: '✓ 一致', c: 'ok'}};
 function repOne(g, x, D){
   const set = x.sets[g.cid] || {}, names = x.procs[g.cid] || [], rows = [], asks = [], notes = [], sum = {}, act = {}, sp = {}, unsure = [];
   x.recs.filter(r => r.cid === g.cid).forEach(r => (r.items || []).forEach(i => { sum[i.name] = (sum[i.name] || 0) + (i.isOpen ? 1 : Number(i.qty) || 0); }));
@@ -2562,7 +2580,8 @@ function repOne(g, x, D){
     }
     // ---- 宅配處理費（完成日）：託運單是客戶提供的才收
     const hd = names.find(n => RE_HD.test(n)), isHome = o => { const k = repKey(o.ship) || repKey(set.carrier); return repCat(k) === '宅配' && k !== '自取'; };
-    if(hd){ let n = 0, ask = 0; done.forEach(t => { const h = t.orders ? t.orders.filter(isHome).length : (t.exp || {}).宅配 || 0; if(!h) return; const v = (set.src || {})[t.id] || set.label || ''; out.srcTasks.push({id: t.id, name: t.name, n: h, v: (set.src || {})[t.id] || ''}); if(!v) ask += h; else if(v === 'cust') n += h; });
+    if(hd){ let n = 0, ask = 0, pick = Math.max(0, (act.自取 || 0) - done.reduce((p, t) => p + (t.orders || []).filter(o => repKey(o.ship) === '自取').length, 0));   // 只剩包材紀錄時分不出自取，看通路填的
+      done.forEach(t => { const h = t.orders ? t.orders.filter(isHome).length : Math.max(0, ((t.exp || {}).宅配 || 0) - pick); if(!t.orders) pick = Math.max(0, pick - ((t.exp || {}).宅配 || 0)); if(!h) return; const v = (set.src || {})[t.id] || (/線下/.test(t.name + t.project) && set.off) || set.label || ''; out.srcTasks.push({id: t.id, name: t.name, n: h, v: (set.src || {})[t.id] || ''}); if(!v) ask += h; else if(v === 'cust') n += h; });
       const a = Object.entries(sum).filter(([k]) => RE_HD.test(k)).reduce((p, [, q]) => p + q, 0);
       if(ask) asks.push(`有 ${ask} 單宅配，請在下面選託運單是誰產生的（客戶提供的才收處理費${a ? `；現在登記了 ${a}` : ''}）。`); else if(n || a) row('宅配處理費', hd, n, a); }
     // ---- 包材、寄件處理（完成日）
@@ -2580,7 +2599,23 @@ function repOne(g, x, D){
   } else if(g.cid) asks.push('這家在 ERP 沒有工序。');
   out.nDiff = rows.filter(r => !r.ok).length;
   out.st = open.length ? 'todo' : out.nDiff || asks.length ? 'diff' : 'ok';
+  const blank = !Object.keys(act).length && !Object.keys(sp).length && !x.recs.some(r => r.cid === g.cid);
+  if(x.send && out.st === 'diff' && blank && !asks.length && !unsure.length && !big.length){ out.send = repPayload(out, x); if(out.send) out.st = 'ready'; }
   return out;
+}
+// 要寫進通路、工序的內容。有一項對不到通路欄位或 ERP 單價就不送（回傳 null）
+function repPayload(g, x){
+  const ship = {}, defs = x.defs[g.cid] || [], qty = {};
+  for(const r of g.rows){
+    if(!r.exp) continue;
+    if(r.sec !== '通路'){ qty[r.label] = r.exp; continue; }
+    const c = x.ship.channels.includes(r.label) ? [r.label] : x.ship.channels.filter(c => repKey(c) === r.label); if(c.length !== 1) return null;
+    ship[c[0]] = r.exp;
+  }
+  const use = defs.filter(p => qty[p.name]);
+  if(use.length !== Object.keys(qty).length || use.some(p => p.type === 'open' || !Number.isFinite(p.price))) return null;
+  const items = use.map(p => ({name: p.name, price: p.price, qty: qty[p.name], sub: Math.round(qty[p.name] * p.price), remark: '', isOpen: false}));
+  return {vendor: g.vendor, cid: g.cid, cname: g.cname, ship, items, total: items.reduce((a, i) => a + i.sub, 0)};
 }
 // ---- 讀資料（一次約 300～500 筆：當天任務的波次、包材紀錄、工序、通路、有活動的客戶工序）
 async function repLoad(wh, date){
@@ -2597,8 +2632,8 @@ async function repLoad(wh, date){
     const n = PACK_CH.reduce((a, c) => a + ((p.expected || {})[c] || 0), 0), T = packTotals(p), full = packEntries(p).length && PACK_CH.every(c => T[c].outer >= ((p.expected || {})[c] || 0));
     tasks.push({id, name: p.taskName || id, project: p.project || '', client: '', cid: p.cid || '', recv, done: full || p.status === 'registered' ? recv : '', big: !!p.big, orders: null, n, cancel: 0, exp: p.expected || {}, pack: p, src: p.src || ''}); });
   tasks.sort((a, b) => a.name.localeCompare(b.name, 'zh-TW', {numeric: true}));
-  const x = {date, ship, recs, custs, tasks, sets, procs: {}}, cids = new Set(repBuild(x).filter(g => g.cid && g.tasks.length).map(g => g.cid));
-  await Promise.all([...cids].map(async c => { ERP.procs[c] = ERP.procs[c] || await api.erpProcs(c); x.procs[c] = ERP.procs[c].map(p => p.name).filter(Boolean); }));
+  const x = {date, ship, recs, custs, tasks, sets, procs: {}, defs: {}, send: REP_SEND}, cids = new Set(repBuild(x).filter(g => g.cid && g.tasks.length).map(g => g.cid));
+  await Promise.all([...cids].map(async c => { ERP.procs[c] = (!REP_SEND && ERP.procs[c]) || await api.erpProcs(c); x.defs[c] = ERP.procs[c]; x.procs[c] = ERP.procs[c].map(p => p.name).filter(Boolean); }));
   return x;
 }
 async function openReport(date){
@@ -2609,6 +2644,19 @@ async function openReport(date){
   try{ R.x = await repLoad(R.wh, R.date); R.at = Date.now(); }catch(e){ R.err = e.message; }
   R.busy = false; if(S.rep === R && S.view === 'report') render();
 }
+// 送出前的檢核點：每家要寫的數字列出來，按「確定送出」才寫
+function repConfirm(gs){
+  const R = S.rep, line = (k, n) => `<tr><td>${esc(k)}</td><td style="text-align:right;font-weight:700">${n}</td></tr>`;
+  $('#sheet').innerHTML = `<div id="rpConfirm"><h3>要送出這 ${gs.length} 家嗎？</h3><div class="muted">${esc(R.wh)}・${esc(R.date)}，會寫進出貨通路紀錄和工序計費。</div>
+    ${gs.map(g => `<div class="card" style="margin:10px 0"><b>${esc(g.title)}</b><table class="lt">${Object.entries(g.send.ship).map(([k, n]) => line(k, n)).join('')}${g.send.items.map(i => line(i.name, i.qty)).join('')}</table></div>`).join('')}
+    <div class="row"><button class="btn ghost" id="rpNo">先不要</button><button class="btn" id="rpGo">確定送出</button></div></div>`;
+  $('#modal').hidden = false; $('#rpNo').onclick = () => { $('#modal').hidden = true; };
+  $('#rpGo').onclick = async () => {
+    $('#rpGo').disabled = true; const bad = [];
+    for(const g of gs){ try{ await api.repSend({...g.send, wh: R.wh, date: R.date, createdAt: new Date().toISOString(), createdBy: me.email}); }catch(e){ bad.push(`${g.title}：${e.message}`); } }   // createdAt 是時間戳記（跟工序計費頁同格式），不是拿來當日期
+    $('#modal').hidden = true; toast(bad.length ? '沒送成功：' + bad.join('、') : `已送出 ${gs.length} 家`, bad.length ? 8000 : 3000); openReport(R.date);
+  };
+}
 function renderReport(app){
   setHeader('今日回報（試算）', true);
   const R = S.rep, gs = R.x ? repBuild(R.x) : [], cnt = k => gs.filter(g => g.st === k).length, sel = (attr, v, opts) => `<select ${attr} style="width:100%;padding:8px;font-size:15px;border:1px solid var(--line);border-radius:8px;background:#fff">${opts.map(([a, b]) => `<option value="${esc(a)}" ${a === v ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select>`;
@@ -2618,20 +2666,24 @@ function renderReport(app){
     <label class="muted">訂單處理費怎麼算${sel(`data-set="${i}|fee"`, g.set.fee || '', [['', `自動判斷（${FEE_TXT[g.feeMode] || '—'}）`], ...Object.entries(FEE_TXT)])}</label>
     <label class="muted">只寫「宅配」或空白的，算哪個通路${sel(`data-set="${i}|carrier"`, g.set.carrier || '', [['', '— 還沒設定 —'], ...R.x.ship.channels.filter(c => !REP_SPECIAL.test(c) && repCat(repKey(c)) === '宅配').map(c => [c, c])])}</label>
     ${g.names.some(n => RE_HD.test(n)) ? `<label class="muted">宅配託運單通常是誰產生的${sel(`data-set="${i}|label"`, g.set.label || '', [['', '— 還沒設定 —'], ['cust', '客戶提供 → 要收處理費'], ['own', '公司客代 → 不收']])}</label>
+      <label class="muted">任務名稱有「線下」的，託運單是誰產生的${sel(`data-set="${i}|off"`, g.set.off || '', [['', '照上面的設定'], ['cust', '客戶提供 → 要收處理費'], ['own', '公司客代 → 不收']])}</label>
       ${g.srcTasks.map((t, k) => `<label class="muted">　只改這個任務：${esc(t.name)}（宅配 ${t.n} 單）${sel(`data-src="${i}|${k}"`, t.v, [['', '照上面的設定'], ['cust', '客戶提供 → 要收'], ['own', '公司客代 → 不收']])}</label>`).join('')}` : ''}
     <label class="chk" style="margin-top:8px"><input type="checkbox" data-nopack="${i}" ${g.set.noPack ? 'checked' : ''}>包材用別的工具算（不提醒沒填包材）</label>
     ${g.unsure.length ? `<div style="margin-top:10px"><b>包材名稱對應</b><div class="muted">左邊是播種的名稱，右邊是這家在 ERP 的工序。確認一次就會記住。</div>
       ${g.unsure.map((u, k) => `<label class="muted">${esc(u.label)}（${u.q} 個）${sel(`data-map="${i}|${k}"`, u.name, [['', '— 請選工序 —'], ...g.names.map(n => [n, n])])}</label>`).join('')}
       <button class="btn sec small" data-mapok="${i}" style="margin-top:8px">對應都正確，記住</button></div>` : ''}</details>`;
+  const ready = gs.filter(g => g.st === 'ready');
   app.innerHTML = `<div class="banner info">試算版：只比對，不會寫進通路和工序，數字不對請照舊到原本的頁面改。</div>
     <div class="row" style="margin-bottom:10px"><button class="btn ghost small" id="rpPrev" style="flex:none" aria-label="前一天">‹</button><input type="date" id="rpDate" value="${esc(R.date)}" style="padding:8px;border:1px solid var(--line);border-radius:8px;min-width:0"><button class="btn ghost small" id="rpNext" style="flex:none" aria-label="後一天">›</button><button class="btn ghost small" id="rpLoad" style="flex:none" ${R.busy ? 'disabled' : ''}>重新讀取</button></div>
     ${R.err ? `<div class="banner cancel" style="font-size:16px">讀取失敗：${esc(R.err)}。下面的數字可能不是最新的，請按「重新讀取」。</div>` : ''}
     ${R.busy ? '<div class="card muted">讀取中…</div>' : ''}
-    ${R.x ? `<div class="card" id="rpSum"><b>${esc(R.wh)}</b>・${Object.entries(REP_ST).map(([k, s]) => `${s.t} ${cnt(k)} 家`).join('・')}${R.at ? `<div class="muted">${fmtTime(R.at)} 讀取</div>` : ''}</div>` : ''}
+    ${R.x ? `<div class="card" id="rpSum"><b>${esc(R.wh)}</b>・${Object.entries(REP_ST).filter(([k]) => k !== 'ready' || REP_SEND).map(([k, s]) => `${s.t} ${cnt(k)} 家`).join('・')}${R.at ? `<div class="muted">${fmtTime(R.at)} 讀取</div>` : ''}</div>` : ''}
+    ${ready.length && !R.busy && !R.err && me.packReg && !me.viewer ? `<button class="btn" id="rpSend" style="margin-bottom:10px">送出 ${ready.length} 家</button>` : ''}
     <div class="list">${gs.map((g, i) => { const op = R.open.has(g.key), bad = g.rows.filter(r => !r.ok);
       return `<div class="card" style="margin:0" data-g="${esc(g.key)}"><div class="row" data-tog="${i}" style="cursor:pointer"><div><b style="font-size:17px">${esc(g.title)}</b>${g.cname && g.cname !== g.title ? ` <span class="muted">ERP：${esc(g.cname)}</span>` : ''}
         <div class="muted">${g.tasks.length ? `${g.tasks.length} 個任務` : '沒有播種任務'}${bad.length ? `・<span style="color:var(--warn)">${bad.length} 項不一樣</span>` : ''}${g.unsure.length ? `・${g.unsure.length} 個名稱要確認` : ''}</div></div><span class="pill ${REP_ST[g.st].c}" style="flex:none">${REP_ST[g.st].t}</span></div>
         ${op ? `${g.asks.map(a => `<div class="banner note">${esc(a)}</div>`).join('')}${g.rows.length ? table(g) : ''}${g.notes.map(n => `<div class="muted" style="margin-top:6px">${esc(n)}</div>`).join('')}${me.viewer ? '' : setup(g, i)}` : ''}</div>`; }).join('') || (R.x && !R.busy ? '<div class="card muted">這天沒有任何資料。</div>' : '')}</div>`;
+  const sb = $('#rpSend'); if(sb) sb.onclick = () => repConfirm(ready);
   $('#rpPrev').onclick = () => openReport(dayShift(R.date, -1)); $('#rpNext').onclick = () => openReport(dayShift(R.date, 1)); $('#rpLoad').onclick = () => openReport(R.date);
   $('#rpDate').onchange = e => { if(e.target.value) openReport(e.target.value); };
   app.querySelectorAll('[data-tog]').forEach(b => b.onclick = () => { const k = gs[+b.dataset.tog].key; R.open.has(k) ? R.open.delete(k) : R.open.add(k); render(); });

@@ -38,6 +38,12 @@ const ok = (name, cond, extra = '') => { if(cond){ pass++; console.log('✓', na
     g = run([T('甲店1228-1', ['7-11'], {pack: pk({boxM: 1, boxL: 1})})], {data: {'7-11': 1}, items: [[FEE, 1], ['俬儲紙箱(中)', 2]], names: [FEE, '俬儲紙箱(小)', '俬儲紙箱(中)'], set: {map: {'紙箱 M': '俬儲紙箱(中)', '紙箱 L': '俬儲紙箱(中)'}}}); z.map = row(g, '俬儲紙箱(中)');
     z.nop = [run([T('甲店1228-1', ['7-11'])], {data: {'7-11': 1}, items: [[FEE, 1]]}).st, run([T('甲店1228-1', ['7-11'])], {data: {'7-11': 1}, items: [[FEE, 1]], set: {noPack: true}}).st].join();
     z.big = run([T('甲店1228-1', ['7-11'], {big: true})], {}).st; z.manual = run([], {data: {'7-11': 3}}).st;
+    // 平台單 3 單新竹（客戶提供託運單）＋線下 1 單新竹（公司客代）
+    const off = set => row(run([m('甲店1228-1 3單', ['新竹', '新竹', '新竹']), m('甲店1228-2 (線下出貨1單)', ['新竹'])], {names: [FEE, HD], items: [[HD, 3]], set: {label: 'cust', ...set}}), HD);
+    z.off = [off({}), off({off: 'own'}), off({off: 'own', src: {'甲店1228-2 (線下出貨1單)': 'cust'}})].join();
+    // 任務已刪、只剩包材紀錄：名稱帶日期單數，ERP 名稱比通路名稱長
+    const old = (o, ex) => repBuild({date: D, ship: {vendors: ['甲店'], channels: [], data: {甲店: ex.data}}, custs: [{id: 'a', name: '大大甲店'}, {id: 'b', name: '乙店'}], procs: {a: [FEE, HD]}, sets: {a: {label: 'cust'}}, recs: [{cid: 'a', cname: '大大甲店', items: ex.items.map(([name, qty]) => ({name, qty}))}], tasks: [T('甲店1228-1 9單', [], {orders: null, n: 9, pack: pk({own: 9}), ...o})]});
+    { const gs = old({exp: {超商: 0, 蝦皮: 0, 宅配: 9}}, {data: {新竹: 8, 自取: 1}, items: [[FEE, 9], [HD, 8]]}); z.longName = [gs.length, gs[0].cname].join(); z.pickup = row(gs[0], HD); }
     const cx = repOrders([{orders: [{slot: 1, items: [{k: 0, qty: 1}]}, {slot: 2, items: [{k: 0, qty: 1}]}], flags: {2: {type: 'cancel'}}, issues: {}, checked: {}, ship: '全家'}, {kind: 'batch', ship: '7-11', items: [{qty: 2}], list: JSON.stringify([{seq: 5}, {seq: 6}]), issues: {5: {type: 'cancel'}}}]);
     z.cancel = cx.orders.map(o => o.ship).join() + cx.cancel; return z;
   });
@@ -50,9 +56,12 @@ const ok = (name, cond, extra = '') => { if(cond){ pass++; console.log('✓', na
   eq('12/24 收、12/28 完成：訂單費不算今天、通路算今天', R.old, '無1/1true'); eq('沒檢查完＝未完成，訂單費照算', R.open, 'todo2/2');
   eq('繪馬梨併單：訂單費 40、寄件 39', R.merge, 'ok,40/40,39/39,39/39'); eq('包材少登、漏登寄件、多登都抓到', R.less, 'diff,5/2,5/0,0/1');
   eq('名稱對不到不猜', R.ask, 'diff紙箱 M=,寄件處理[超商](小)(<60)='); eq('記住的對應會加總', R.map, '2/2'); eq('包材沒填要提醒、可設定別的工具算', R.nop, 'diff,ok');
+  eq('只剩包材紀錄：ERP 名稱比通路名稱長也對得到，不會拆成兩家', R.longName, '1,大大甲店'); eq('只剩包材紀錄：自取不收宅配處理費', R.pickup, '8/8');
+  eq('線下單：沒設照平常、設公司客代就不收、單一任務改的優先', R.off, '4/3,3/3,4/3');
   eq('大型專案', R.big, 'manual'); eq('沒有播種任務', R.manual, 'manual'); eq('取消的不算', R.cancel, '全家,7-112');
   // ===== 畫面 =====
   await page.evaluate(() => { __demo.task.name = '家物市' + repRecvMMDD(); __demo.task.project = '家物市'; __demo.emit(); function repRecvMMDD(){ return twDay(Date.now()).slice(5).replace('-', ''); } });
+  await page.evaluate(() => { const f = api.erpProcs; api.erpProcs = async c => [...await f(c), {id: 'hd', name: '非俬儲簽約宅配處理費', price: 10}]; });
   await page.click('#repBtn'); await page.locator('#rpSum').waitFor();
   ok('清單有家物市、未完成', /未完成/.test(await page.locator('[data-g="c:c3"]').innerText()));
   await page.locator('[data-g="c:c3"] [data-tog]').click(); const t = await page.locator('[data-g="c:c3"]').innerText();
@@ -61,6 +70,8 @@ const ok = (name, cond, extra = '') => { if(cond){ pass++; console.log('✓', na
   await page.selectOption('[data-g="c:c3"] [data-set$="|carrier"]', '新竹'); await page.waitForTimeout(150);
   ok('設定存起來', await page.evaluate(() => __demoRep.sets.c3.carrier === '新竹' && __demoRep.sets.c3.wh === '汐止倉'));
   ok('改完設定，設定區不會收起來', await page.locator('[data-g="c:c3"] [data-set$="|carrier"]').isVisible());
+  await page.selectOption('[data-g="c:c3"] [data-set$="|off"]', 'own'); await page.waitForTimeout(150);
+  ok('線下單設定存起來', await page.evaluate(() => __demoRep.sets.c3.off === 'own'));
   ok('手機寬度不會左右捲', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.screenshot({path: path.join(process.env.SHOT || require('os').tmpdir(), 'report.png'), fullPage: true});
   await page.click('#rpPrev'); await page.waitForTimeout(200); ok('切前一天', await page.inputValue('#rpDate') === await page.evaluate(() => dayShift(twDay(Date.now()), -1)));

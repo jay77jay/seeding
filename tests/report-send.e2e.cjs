@@ -1,0 +1,71 @@
+// 今日回報「一鍵送出」。執行：cd tests && node report-send.e2e.cjs（沒裝 Playwright 瀏覽器時加 PW_CHANNEL=chrome）
+// 測的地方跟 Jay 說好兩個：① 今日回報畫面（假資料）② 寫進資料庫那一步（report-send.db.cjs，本機模擬器）
+// 正確答案都直接寫數字（Jay 講過的規則、實際例子），不要用程式算出來。
+const {chromium} = require('playwright');
+const fs = require('fs'), path = require('path');
+const ROOT = path.join(__dirname, '..');
+let pass = 0, fail = 0; const errs = [];
+const ok = (name, cond, extra = '') => { if(cond){ pass++; console.log('✓', name); } else { fail++; console.log('✗', name, extra); } };
+const same = (name, got, want) => ok(name, JSON.stringify(got) === JSON.stringify(want), `\n   得到 ${JSON.stringify(got)}\n   應該 ${JSON.stringify(want)}`);
+
+(async () => {
+  const browser = await chromium.launch(process.env.PW_CHANNEL ? {channel: process.env.PW_CHANNEL} : {});
+  // 今天收、今天出完的「家物市」3 單 7-11，每單一個 M 紙箱；通路和工序都還沒有人填
+  const open = async () => {
+    const page = await (await browser.newContext({viewport: {width: 390, height: 844}})).newPage();
+    page.setDefaultTimeout(8000);
+    page.on('pageerror', e => errs.push(e.message));
+    await page.route(/^https:\/\//, r => r.fulfill({status: 404, body: ''}));
+    await page.route('http://t.local/**', r => r.fulfill({contentType: 'text/html; charset=utf-8', body: fs.readFileSync(path.join(ROOT, new URL(r.request().url()).pathname))}));
+    await page.goto('http://t.local/seeding.html?demo=1&send=1');
+    await page.locator('[data-wh="汐止倉"]').click(); await page.getByText('測試任務 1125').waitFor();
+    const day = await page.evaluate(async () => {
+      const day = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Taipei'}).format(new Date()), md = day.slice(5).replace('-', '');
+      Object.assign(__demo.task, {name: '家物市' + md + '-1', project: '家物市', client: '', doneDay: day.replace(/-/g, ''), createdAt: Date.now()});
+      __demo.rounds.splice(0, 99, {id: '001', no: 1, kind: 'batch', code: 'A1', ship: '7-11', items: [{sku: 'S', name: '商品', qty: 1}], list: JSON.stringify([{seq: 1}, {seq: 2}, {seq: 3}]), issues: {}, checked: {done: {by: 'x', at: 1}}, placed: {}});
+      Object.assign(__demoRep, {recs: [], sets: {c3: {map: {'紙箱 M': '俬儲紙箱[M](46-60)', '寄件處理[超商](小)(<60)': '寄件處理[超商](小)(<60)'}, label: 'cust', carrier: '新竹'}}}); __demoRep.ship.data = {};
+      await api.savePackEntry(__demo.task.id, {taskId: __demo.task.id, taskName: __demo.task.name, project: '家物市', wh: '汐止倉', expected: {超商: 3, 蝦皮: 0, 宅配: 0}, updatedAt: Date.now()}, 'e1', {ship: '超商', items: {boxM: 3}, by: 'me@test', byName: '測試員', at: Date.now()});
+      __demo.emit(); return day;
+    });
+    await page.click('#repBtn'); await page.locator('#rpSum').waitFor();
+    return {page, day, card: page.locator('[data-g="c:c3"]')};
+  };
+
+  // ===== 1. 數字都確定的廠商，按送出後通路和工序各多一筆正確資料 =====
+  try{
+    const {page, day, card} = await open();
+    ok('還沒人填、數字都確定 → 顯示可以送出', /可以送出/.test(await card.innerText()), await card.innerText());
+    await page.click('#rpSend');
+    const box = await page.locator('#rpConfirm').innerText();
+    ok('送出前先列出要寫的數字', /家物市/.test(box) && /7-11\s*3/.test(box) && /訂單處理費\s*3/.test(box) && /俬儲紙箱\[M\]\(46-60\)\s*3/.test(box), box);
+    same('還沒按確定，什麼都不寫', await page.evaluate(() => [__demoRep.ship.data, __demoRep.recs]), [{}, []]);
+    await page.click('#rpGo'); await card.getByText('✓ 一致').waitFor();
+    same('通路：7-11 3 單', await page.evaluate(() => __demoRep.ship.data), {家物市: {'7-11': 3}});
+    // 單價（示範 ERP）：訂單處理費 15、M 紙箱 12、寄件處理 5 → 45＋36＋15＝96
+    same('工序：一筆，數量、單價、小計、總計都對', await page.evaluate(() => __demoRep.recs.map(({cid, cname, date, items, total, createdBy}) => ({cid, cname, date, items: items.map(i => [i.name, i.price, i.qty, i.sub, i.remark, i.isOpen]).sort((a, b) => b[1] - a[1]), total, createdBy}))),
+      [{cid: 'c3', cname: '家物市', date: day, items: [['訂單處理費', 15, 3, 45, '', false], ['俬儲紙箱[M](46-60)', 12, 3, 36, '', false], ['寄件處理[超商](小)(<60)', 5, 3, 15, '', false]], total: 96, createdBy: 'me@test'}]);
+    ok('送完就沒有可以送的了', await page.locator('#rpSend').count() === 0);
+  }catch(e){ ok('第 1 項跑完', false, e.message.split('\n').slice(0, 3).join(' ')); }
+
+  // ===== 2. 打開頁面之後別人先填了：說明沒送成功，並改顯示對方填的 =====
+  try{
+    const {page, card} = await open(); await page.click('#rpSend');
+    await page.evaluate(() => { __demoRep.ship.data = {家物市: {全家: 5}}; }); await page.click('#rpGo');
+    await page.getByText('沒送成功').waitFor(); const t = await page.locator('#toast').innerText();
+    ok('說明哪一家、為什麼沒送', /家物市/.test(t) && /通路已經有人填了/.test(t), t);
+    await card.getByText('要看', {exact: true}).waitFor();
+    same('對方填的沒有被改、工序沒多出來', await page.evaluate(() => [__demoRep.ship.data, __demoRep.recs]), [{家物市: {全家: 5}}, []]);
+    ok('這家不能再送', await page.locator('#rpSend').count() === 0);
+  }catch(e){ ok('第 2 項跑完', false, e.message.split('\n').slice(0, 3).join(' ')); }
+
+  // ===== 8. 不是登記人不能送出 =====
+  try{
+    const {page} = await open();
+    await page.evaluate(() => { me.packReg = false; me.admin = false; render(); });
+    ok('不是登記人：沒有送出按鈕', await page.locator('#rpSend').count() === 0);
+    await page.click('#backBtn'); ok('不是登記人：任務清單沒有今日回報', await page.locator('#repBtn').count() === 0);
+  }catch(e){ ok('第 8 項跑完', false, e.message.split('\n').slice(0, 3).join(' ')); }
+
+  ok('沒有程式錯誤', !errs.length, errs.join(' / '));
+  await browser.close(); console.log(`\n${pass} 通過、${fail} 失敗`); process.exit(fail ? 1 : 0);
+})();
