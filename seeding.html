@@ -230,7 +230,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-21-1 撿貨／播種／檢查的勾只有本人能取消（老闆誤把同仁撿好的取消掉）；任務發布者和 Hub 管理員可以代為取消，要先確認，log 記 action:'markUndo'（of／ofName＝原本勾的人）。
      打勾改用 transaction（api.mark）：先查最新紀錄，別人已經勾了就保留對方的，不會蓋掉名字。這只是防誤點，firestore.rules 沒有鎖。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-29-1';
+const SEED_VERSION = '2026-12-29-2';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
