@@ -124,6 +124,13 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
 .cell.issue .no{color:#fff}
 .cell.todo{background:#fff;border-color:var(--line);color:var(--mute);cursor:pointer}
 .cell.hold{background:#e6e9ee;border-color:#8a94a3;color:#4a5361;cursor:pointer}
+.cell.prob{background:#111;border-color:#111;color:#fff;cursor:pointer}
+.cell.prob .no,.cell.prob .shp,.cell.prob .tag{color:#fff}
+.banner.prob{background:#111;color:#fff;font-size:18px;margin:8px 0 0}
+.banner.prob span{font-weight:400;font-size:14px}
+.pill.prob{background:#111;color:#fff}
+.card.prob{border:3px solid #111}
+.blist li.pb{border:3px solid #111}
 .banner.hold{background:#e6e9ee;color:#3a4350;border:2px solid #8a94a3}
 .opt{display:block;width:100%;text-align:left;border:2px solid var(--line);background:#fff;border-radius:10px;padding:10px 12px;margin-top:8px;font:inherit;cursor:pointer}
 .opt b{display:block;font-size:16px}
@@ -229,8 +236,9 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      同一個客戶大家共用；用 arrayUnion／arrayRemove，兩人同時加不會互蓋（預設規則：Hub 名單內員工可讀寫）。
    v2026-12-21-1 撿貨／播種／檢查的勾只有本人能取消（老闆誤把同仁撿好的取消掉）；任務發布者和 Hub 管理員可以代為取消，要先確認，log 記 action:'markUndo'（of／ofName＝原本勾的人）。
      打勾改用 transaction（api.mark）：先查最新紀錄，別人已經勾了就保留對方的，不會蓋掉名字。這只是防誤點，firestore.rules 沒有鎖。
+   v2026-12-29-5 資料不齊：order-batcher v2.39 起，orders[]／批次 list 的單可帶 prob（原因）。照常核對包好、放暫存區先不寄；換好新託運單由同仁解除，記在 probOk.<籃號或單序>＝stamp（臨時人員不能按）。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-29-4';
+const SEED_VERSION = '2026-12-29-5';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -445,6 +453,8 @@ function demoApi(){
     mkBatch(3, 'B1', [{name: '貼紙組', sku: 'SKU-6', qty: 1}], 21, 30 - 20));
   rounds[2].placed.start = {by: 'x@test', byName: '臨時工', at: Date.now() - 3600e3}; rounds[2].checked.done = {by: 'x@test', byName: '臨時工', at: Date.now() - 1800e3};
   rounds[3].placed.start = {by: 'me@test', byName: '測試員', at: Date.now() - 600e3};
+  // ?demo=1&prob=1：資料不齊示範（第 1 波 3、12 號籃；A2 單序 15）
+  if(new URLSearchParams(location.search).has('prob')){ rounds[0].orders[2].prob = rounds[0].orders[11].prob = '電話待更正（位數不符）'; const l = JSON.parse(rounds[3].list); l[2].prob = '缺收件地址'; rounds[3].list = JSON.stringify(l); }
   if(new URLSearchParams(location.search).has('bonly')) rounds.splice(0, 2);
   // ?demo=1&mix=1：第 1 波混物流（order-batcher 沒勾「依物流分段」），每籃各自的物流
   if(new URLSearchParams(location.search).has('mix')){ rounds[0].ship = ''; rounds[0].ships = ['7-11', '宅配']; rounds[0].orders.forEach((o, i) => o.ship = i % 3 ? '宅配' : '7-11'); }
@@ -656,6 +666,38 @@ function roundStat(r){
   return {total, put, done: total > 0 && put === total};
 }
 // 檢查進度（以籃為單位）
+// 資料不齊（v2026-12-29-5）：r 是波次或批次，key 是籃號或單序
+const probOk = (r, key) => (r.probOk || {})[key] || null;
+const probOpen = (r, o) => !!o.prob && !probOk(r, isBatch(r) ? o.seq : o.slot) && !(isBatch(r) ? isCxIssue({k: String(o.seq), type: ((r.issues || {})[o.seq] || {}).type}) : basketCheck(r, o).cancel);
+const probsOf = r => (isBatch(r) ? bList(r) : r.orders || []).filter(o => probOpen(r, o));
+const probPill = r => { const n = probsOf(r).length; return n ? `<span class="pill prob">${n} 包資料不齊</span>` : ''; };
+function probCard(r){
+  const xs = probsOf(r), ok = (isBatch(r) ? bList(r) : r.orders || []).filter(o => o.prob && probOk(r, isBatch(r) ? o.seq : o.slot));
+  if(!xs.length && !ok.length) return '';
+  return `<div class="card prob" id="probCard">${xs.length ? `<b>⚠ 要拿出來的 ${xs.length} 包（資料不齊，先不要寄）</b><div class="muted">照常包好、貼上託運單，放暫存區。交給物流前請逐一點名。</div>
+    ${xs.map(o => `<div class="item" ${isBatch(r) ? 'style="margin-top:6px;cursor:default"' : `data-cs="${o.slot}" style="margin-top:6px"`}><div class="main"><div class="t">${isBatch(r) ? '' : `${o.slot} 號籃・`}單序 ${esc(o.seq)}${nmD(o.name)}</div><div class="s">${esc(o.prob)}</div></div>
+      ${isBatch(r) && !me.guest && !me.viewer ? `<button class="btn ghost small" data-pbok="${esc(o.seq)}" style="flex:none">已換新託運單</button>` : ''}</div>`).join('')}` : ''}
+    ${ok.map(o => { const k = isBatch(r) ? o.seq : o.slot, v = probOk(r, k); return `<div class="muted" style="margin-top:6px">✓ 單序 ${esc(o.seq)}${nmD(o.name)} 已換新託運單（${esc(v.byName || v.by)} ${fmtTime(v.at)}）${isBatch(r) && !me.guest && !me.viewer ? ` <button class="btn ghost small" data-pbno="${esc(k)}">按錯了</button>` : ''}</div>`; }).join('')}</div>`;
+}
+async function setProbOk(r, key, o, on){
+  if(!confirm(on ? `單序 ${o.seq} 已經貼上新的託運單、可以寄了？` : `單序 ${o.seq} 還沒換新託運單，改回「先不要寄」？`)) return;
+  try{
+    await api.updateRound(S.taskId, r.id, {[`probOk.${key}`]: on ? stamp() : null});
+    api.addLog(S.taskId, {action: on ? 'probOk' : 'probUndo', ...(isBatch(r) ? {batch: r.code} : {round: r.no, slot: o.slot}), seq: o.seq, orderId: o.id}).catch(() => {});
+    toast(on ? `單序 ${o.seq} 可以寄了` : `單序 ${o.seq} 改回先不要寄`);
+  }catch(e){ toast('儲存失敗：' + e.message, 4000); }
+}
+function bindProb(app, r){
+  const at = k => bList(r).find(o => String(o.seq) === k);
+  app.querySelectorAll('[data-pbok]').forEach(b => b.onclick = () => setProbOk(r, b.dataset.pbok, at(b.dataset.pbok), true));
+  app.querySelectorAll('[data-pbno]').forEach(b => b.onclick = () => setProbOk(r, b.dataset.pbno, at(b.dataset.pbno), false));
+}
+function probSheet(o){
+  const m = $('#modal'), sh = $('#sheet'); m.hidden = false; buzz([80, 60, 80, 60, 80]);
+  sh.innerHTML = `<div class="banner prob" style="font-size:24px;margin:0 0 12px">${o.slot} 號籃要拿出來，先不要寄<br><span style="font-size:16px">單序 ${esc(o.seq)}${nmD(o.name)}<br>${esc(o.prob)}</span></div>
+    <p style="font-size:16px;margin:0 0 12px">商品核對完了。包好、貼上託運單後放暫存區，不要跟其他包裹一起交給物流。</p><button class="btn" id="pbGot">知道了</button>`;
+  $('#pbGot').onclick = () => { m.hidden = true; };
+}
 function basketCheck(r, o){
   const n = o.items.length, c = o.items.filter(it => (r.checked || {})[pkey(o.slot, it.k)]).length, oc = outcomeOf(r, o.slot), issue = issueOf(r, o.slot);
   const hold = !issue && oc === 'hold', pass = !issue && oc === 'pass', voided = !issue && oc === 'void';
@@ -1096,6 +1138,7 @@ function renderTask(app){
         : `<div class="stages">${[['撿貨', pkn, pkt], ['播種', put, tot], ['檢查', ck, ckt]].map(([l, a, b]) =>
         `<span>${l}</span><div class="bar"><i style="width:${b ? a / b * 100 : 0}%${l === '檢查' ? ';background:var(--steel)' : ''}"></i></div><span class="n">${b ? Math.round(a / b * 100) : 0}%</span>`).join('')}</div>`}</div>
     ${stashCard(t)}
+    ${(n => n ? `<div class="banner prob" id="probTask" style="margin:0 0 10px;font-size:16px">⚠ 這個任務有 ${n} 包資料不齊，包好先放暫存區，不要寄</div>` : '')([...S.rounds, ...S.batches].reduce((a, r) => a + probsOf(r).length, 0))}
     ${me.guest ? '' : packTaskBtn()}
     ${tab === 'batch' ? batchOverview() : big ? bigOverview(t) : `<div class="list">${S.rounds.map(waveCard).join('')}</div>`}`;
   if(tab !== 'batch' && big) bindBig(app, focusQ);
@@ -1178,6 +1221,7 @@ function batchCard(b){
       <div class="t">${esc(b.code)}・每單 ${itemsTxt(b.items)}</div>
       <div class="s"><b>${bLive(b)} 單</b>・單序 ${bRange(b)}${ships ? '・' + esc(ships) : ''}</div>
       ${bLive(b) ? `<div class="s">揀貨：${itemsTxt(bPick(b))}</div>` : ''}
+      ${probsOf(b).length ? `<div class="s">${probPill(b)} 單序 ${probsOf(b).map(o => esc(o.seq)).join('、')}</div>` : ''}
       ${bCx(b).length ? `<div class="s">↩ ${esc(cxTxt(b))}</div>` : ''}
       ${pickLine(w) ? `<div class="s">撿貨：${esc(pickLine(w))}</div>` : ''}
       ${w.place && !w.fin ? `<div class="s"><b>📦 貨放在：${esc(w.place)}</b></div>` : ''}
@@ -1214,12 +1258,14 @@ function openBatch(id){
 }
 function bRows(L, iss, cv){
   return L.map(o => { const x = iss.get(String(o.seq)), bad = x && !x.solved, c = cv && cv.by[cv.idx.get(Number(o.seq))];
-    return `<li class="${bad ? 'bad' : o.note || o.gift ? 'nt' : ''}${c ? ' cpd' : ''}" data-bs="${Number(o.seq)}"><span class="sq">${esc(o.seq)}</span><span class="nm">${esc(o.name)} <span class="muted">末三碼 ${esc(o.p3)}</span>
+    return `<li class="${bad ? 'bad' : batch() && probOpen(batch(), o) ? 'pb' : o.note || o.gift ? 'nt' : ''}${c ? ' cpd' : ''}" data-bs="${Number(o.seq)}"><span class="sq">${esc(o.seq)}</span><span class="nm">${esc(o.name)} <span class="muted">末三碼 ${esc(o.p3)}</span>
       ${c ? `<br><span class="cpw">✓ ${esc(whoOf(c))}${String(c.to) === String(o.seq) ? `・📍 斷點 ${hhmm(c.at)}` : ''}</span>` : ''}
+      ${o.prob ? (batch() && probOpen(batch(), o) ? `<br><span class="pill prob">資料不齊・先不要寄</span> ${esc(o.prob)}` : '<br><small class="muted">資料不齊已處理</small>') : ''}
       ${o.ship ? `<br><small>${esc(o.ship)}</small>` : ''}${o.gift ? `<br><small>＋${esc(o.gift)}</small>` : ''}${o.note ? `<br><b style="color:var(--tape-ink)">※ ${esc(o.note)}</b>` : ''}
       ${x ? `<br><span class="pill ${x.solved ? '' : 'warn'}">${esc(BISSUE[x.type] || x.type)}${isCxIssue({k: String(o.seq), type: x.type}) ? '・不要包' : x.solved ? '・已處理' : ''}</span> ${esc(x.note || '')}` : ''}</span></li>`; }).join('')
     || '<li class="muted" style="cursor:default">找不到符合的單序</li>';
 }
+const probAsk = b => { const xs = probsOf(b); return !xs.length || confirm(`這批有 ${xs.length} 包資料不齊，先不要寄：\n單序 ${xs.map(o => o.seq).join('、')}\n\n都拿出來放暫存區了嗎？`); };
 function renderBatch(app, b){
   setHeader(`批次 ${b.code}`, true);
   const w = bState(b), L = bList(b), iss = new Map(bIssues(b).map(x => [x.k, x])), nNote = L.filter(o => o.note || o.gift).length;
@@ -1235,6 +1281,7 @@ function renderBatch(app, b){
       <ul class="lines">${(b.items || []).map(it => li(it, false)).join('')}</ul>
       <div class="muted" style="margin-top:10px">本批揀貨量（${bLive(b)} 單）</div>
       <ul class="lines">${bPick(b).map(it => li(it, !me.guest)).join('')}</ul></div>
+    ${probCard(b)}
     ${me.guest ? '' : `<div class="card" id="pickCard"><b>① 撿貨</b>
       <div class="muted" style="margin-top:4px">${esc(pickLine(w) || '還沒有人撿')}</div>
       ${w.place ? `<div class="banner note">📦 貨放在：${esc(w.place)}</div>` : ''}
@@ -1282,6 +1329,7 @@ function renderBatch(app, b){
   };
   const on = (id, fn) => { const el = $(id); if(el) el.onclick = async () => { el.disabled = true; try{ await fn(); }finally{ el.disabled = false; } }; };
   const undo = (f, k, v) => ({f, k, val: null, expect: v});
+  bindProb(app, b);
   const mv = w.old ? [{f: 'picked', k: 'start', val: {...w.old}}, undo('placed', 'start', w.old)] : [];   // 舊批次：把「開始」搬成撿貨開始
   on('#pStart', () => mark([{f: 'picked', k: 'start', val: stamp()}], {action: 'batchPickStart'}, `已記錄：你來撿 ${b.code}`));
   on('#pSolo', async () => {   // 先搶到撿貨才寫後面的，免得跟別人混在一起
@@ -1306,6 +1354,7 @@ function renderBatch(app, b){
   on('#bDone', () => {
     if(w.picking && !confirm('撿貨同仁還沒按「撿好了」。確定這一批全部都包完了？')) return;
     if(w.iss && !confirm(`還有 ${w.iss} 個問題沒處理，確定這一批完成？`)) return;
+    if(!probAsk(b)) return;
     return mark([{f: 'checked', k: 'done', val: stamp()}], {action: 'batchDone'}, `${b.code} 包裝完成`);
   });
   const bu = $('#bUndo'); if(bu) bu.onclick = () => { if(confirm(`確定取消 ${b.code} 的完成紀錄？`)) up({'checked.done': null}, {action: 'batchUndo'}, '已取消完成'); };
@@ -1385,7 +1434,7 @@ function openBatchCp(b, o){
       m.hidden = true; toast(`已記錄：你完成單序 ${cpRange(c)}（${c.n} 單）`); buzz(40);
       const after = bCover(b, c);
       if(!after.gaps.length && me.guest && bOpenIssues(b).length) toast('每一單都記好了。還有問題沒處理，請找現場同仁。', 5000);
-      else if(!after.gaps.length && !(b.checked || {}).done && confirm(`${b.code} 的 ${after.total} 單都有斷點紀錄了，要標記這一批完成嗎？`)){
+      else if(!after.gaps.length && !(b.checked || {}).done && confirm(`${b.code} 的 ${after.total} 單都有斷點紀錄了，要標記這一批完成嗎？`) && probAsk(b)){
         await api.updateRound(S.taskId, b.id, {'checked.done': stamp()}); api.addLog(S.taskId, {action: 'batchDone', batch: b.code, by: 'checkpoint'}).catch(() => {}); toast(`${b.code} 已完成`);
       }
     }catch(e){ toast('儲存失敗：' + e.message, 4000); }
@@ -1469,7 +1518,7 @@ function waveCard(r){
   const w = waveState(r), nf = Object.keys(r.flags || {}).length, ppl = activePeople(r);
   return `<div class="item ${w.key === 'done' ? 'done' : ''}" data-r="${esc(r.id)}"><div class="main">
         <div class="t">第 ${r.no} 波${shipLabel(r) ? '・' + esc(shipLabel(r)) : ''}${r.sheet && r.sheet !== shipOf(r) ? '・' + esc(r.sheet) : ''}</div>
-        <div class="s">單序 ${r.seqFrom}–${r.seqTo}・${(r.orders || []).length} 籃${nf ? `・<span class="pill warn">${nf} 異動</span>` : ''}${w.issues ? `・<span class="pill warn">${w.issues} 問題</span>` : ''}${w.held ? `・<span class="pill">${w.held} 保留</span>` : ''}${ppl.length ? `・👤 ${esc(ppl.join('、'))}` : ''}</div>
+        <div class="s">單序 ${r.seqFrom}–${r.seqTo}・${(r.orders || []).length} 籃${probsOf(r).length ? '・' + probPill(r) : ''}${nf ? `・<span class="pill warn">${nf} 異動</span>` : ''}${w.issues ? `・<span class="pill warn">${w.issues} 問題</span>` : ''}${w.held ? `・<span class="pill">${w.held} 保留</span>` : ''}${ppl.length ? `・👤 ${esc(ppl.join('、'))}` : ''}</div>
         <div class="bar"><i style="width:${w.pct}%"></i></div></div>
         <span class="pill ${w.cls}" style="flex:none">${w.label}</span></div>`;
 }
@@ -1654,20 +1703,21 @@ function renderRound(app, r){
     const tally = new Map();
     (r.orders || []).forEach(o => { const b = basketCheck(r, o); if(b.cancel || !b.done) return; const who = checkersOf(r, o).at(-1); if(who) tally.set(who, (tally.get(who) || 0) + 1); });
     const solvedX = (r.orders || []).filter(o => !isCancel(r, o.slot) && !issueOf(r, o.slot) && ['hold', 'pass', 'void'].includes(outcomeOf(r, o.slot)));
-    body = (checkAllDone(c) ? `<div class="banner ok">這一波全部檢查完了，可以包裝 👍${c.held ? `（${c.held} 籃保留不出貨）` : ''}</div>` : '')
+    body = probCard(r) + (checkAllDone(c) ? `<div class="banner ok">這一波全部檢查完了，可以包裝 👍${c.held ? `（${c.held} 籃保留不出貨）` : ''}</div>` : '')
       + (tally.size ? `<p class="muted" style="margin:0 0 8px">檢查人員：${[...tally].map(([n, k]) => `${esc(n)} ${k} 籃`).join('、')}</p>` : '')
       + `<button class="btn sec" id="findBtn" style="margin-bottom:10px">🔍 找籃子（不知道這籃是誰的）</button>`
       + (iss.length ? `<div class="card" style="border-color:var(--warn)"><b style="color:var(--warn)">有問題的籃子</b>${iss.map(o => { const x = issueOf(r, o.slot);
           return `<div class="item" data-cs="${o.slot}" style="margin-top:6px"><div class="main"><div class="t">${o.slot} 號籃${nmD(o.name)}</div><div class="s">${esc(ISSUE[x.type] || x.type)}${x.note ? '：' + esc(x.note) : ''}・${esc(x.byName || x.by)} ${fmtTime(x.at)}</div></div></div>`; }).join('')}</div>` : '')
       + (solvedX.length ? `<div class="card"><b>保留／例外放行／確定取消</b>${solvedX.map(o => { const v = solvedOf(r, o.slot);
           return `<div class="item" data-cs="${o.slot}" style="margin-top:6px"><div class="main"><div class="t">${o.slot} 號籃${nmD(o.name)} <span class="pill ${v.outcome === 'pass' ? 'ok' : v.outcome === 'void' ? 'warn' : ''}">${esc(OUTCOME[v.outcome])}</span></div><div class="s">${esc(v.note || '')}・${esc(v.byName || v.by)} ${fmtTime(v.at)}</div></div></div>`; }).join('')}</div>` : '')
-      + `<p class="muted" style="margin:0 0 8px">灰色＝還沒檢查、黃色＝檢查到一半、綠色＝可包裝、紅色＝有問題、深灰＝保留不出貨。點籃子開始核對。</p>`
+      + `<p class="muted" style="margin:0 0 8px">灰色＝還沒檢查、黃色＝檢查到一半、綠色＝可包裝、紅色＝有問題、深灰＝保留不出貨、黑色＝資料不齊（包好先不要寄）。點籃子開始核對。</p>`
       + gridHtml(r, slot => {
         const o = r.orders.find(x => x.slot === slot); if(!o) return {cls:'empty', q:''};
         const b = basketCheck(r, o);
         if(b.cancel) return {cls:'cancel', q:'取消', click:true};
         if(b.issue) return {cls:'issue', q:'問題', click:true};
         if(b.hold) return {cls:'hold', q:'保留', click:true};
+        if(probOpen(r, o)) return {cls:'prob', q:'不齊', tag: b.done ? '✓ 已核對' : b.c ? `${b.c}/${b.n}` : '待檢', pri: isPri(r, slot), click:true};
         if(b.pass) return {cls:'put', q:'✓', tag:'例外', click:true};
         if(b.done) return {cls:'put', q:'✓', tag:(checkersOf(r, o).at(-1) || '可包裝').slice(0, 3), click:true};
         if(b.c) return {cls:'need', q:`${b.c}/${b.n}`, click:true};
@@ -1746,6 +1796,7 @@ function slotHeader(r, o, big){
         : `<div class="muted">單序 ${o.seq}${nmD(o.name)}（末三碼 ${esc(o.p3)}）・${esc(o.id)}${mixedShip(r) && shipO(r, o) ? `・<span class="shipbig">${esc(shipO(r, o))}</span>` : ''}</div>`}
       ${o.cod ? `<div class="banner cod">貨到付款 ${esc(o.cod)}</div>` : ''}
       ${o.note ? `<div class="banner note">備註：${esc(o.note)}</div>` : ''}</div>
+    ${probOpen(r, o) ? `<div class="banner prob" id="probBan" style="margin:0 0 10px">資料不齊，先不要寄<br><span>${esc(o.prob)}<br>照常核對、包好、貼上託運單，放暫存區。</span></div>` : ''}
     ${isCancel(r, o.slot) ? `<div class="banner cancel">已取消，不要放，已放的退回上架</div>` : ''}
     ${f && f.type === 'priority' ? `<div class="banner pri">優先處理</div>` : ''}
     ${f ? `<p class="muted" style="margin-top:-4px">${esc(f.byName || f.by)} 標記於 ${fmtTime(f.at)}</p>` : ''}`;
@@ -1792,7 +1843,7 @@ function renderCheck(app, r){
     + (so === 'hold' ? `<div class="banner hold" style="font-size:16px">保留不出貨：${esc(sv.note || '')}<br><span style="font-weight:400;font-size:13px">原問題：${esc(ISSUE[issueRaw(r, o.slot).type] || '')}${issueRaw(r, o.slot).note ? '：' + esc(issueRaw(r, o.slot).note) : ''}・處理 ${esc(sv.byName || sv.by)} ${fmtTime(sv.at)}</span></div>` : '')
     + (so === 'void' ? `<div class="banner cancel" style="font-size:16px">確定取消，不出貨、不算包材：${esc(sv.note || '')}<br><span style="font-weight:400;font-size:13px">原問題：${esc(ISSUE[issueRaw(r, o.slot).type] || '')}${issueRaw(r, o.slot).note ? '：' + esc(issueRaw(r, o.slot).note) : ''}・處理 ${esc(sv.byName || sv.by)} ${fmtTime(sv.at)}</span></div>` : '')
     + (so === 'pass' ? `<div class="banner ok" style="font-size:16px">例外放行，可以包裝：${esc(sv.note || '')}<br><span style="font-weight:400;font-size:13px">原問題：${esc(ISSUE[issueRaw(r, o.slot).type] || '')}${issueRaw(r, o.slot).note ? '：' + esc(issueRaw(r, o.slot).note) : ''}・處理 ${esc(sv.byName || sv.by)} ${fmtTime(sv.at)}</span></div>` : '')
-    + (b.done && !x && !b.pass ? `<div class="banner ok">核對完成，可以包裝${lastBy ? `（${esc(lastBy.byName || lastBy.by)} ${fmtTime(lastBy.at)}）` : ''}</div>` : '')
+    + (b.done && !x && !b.pass ? `<div class="banner ok">核對完成，${probOpen(r, o) ? '包好放暫存區，先不要寄' : '可以包裝'}${lastBy ? `（${esc(lastBy.byName || lastBy.by)} ${fmtTime(lastBy.at)}）` : ''}</div>` : '')
     + (b.c ? `<p class="muted" style="margin:0 0 6px">核對人：<b>${esc(checkersOf(r, o).join('、'))}</b></p>` : '')
     + `<p class="muted" style="margin:0 0 8px">籃子裡的商品對上一項就點一下劃掉，會用你登入的帳號記錄是誰核對的。</p>
     <ul class="lines">${o.items.map(it => { const ck = (r.checked || {})[pkey(o.slot, it.k)];
@@ -1800,13 +1851,15 @@ function renderCheck(app, r){
       return `<li class="${ck ? 'put chk' : multi ? 'many' : ''}" data-k="${it.k}"><span class="ck">${ck ? '✓' : ''}</span><span class="n">${multi && !ck ? `<span class="mtag">${esc(it.qty)} 件・要數</span><br>` : ''}${esc(it.name)}${itemSub(it) ? `<br><span class="muted">${itemSub(it)}</span>` : ''}${it.note ? `<br><span class="inote">※ ${esc(it.note)}</span>` : ''}</span>`
         + (multi ? `<span class="q multi ${ck ? 'ok' : ''}">×<b>${esc(it.qty)}</b>${ck && ck.qty ? `<span class="qby">已數 ${esc(ck.byName || ck.by)}</span>` : ''}</span>` : `<span class="q">×${esc(it.qty)}</span>`) + `</li>`; }).join('')}</ul>
     ` + nav.html
-    + `<div style="margin-top:12px">${x ? '<button class="btn" id="solve">問題已處理（選處理方式）</button>' : so === 'hold' || so === 'pass' || so === 'void' ? `<button class="btn" id="reship">改成照常出貨（回去核對）</button><button class="btn danger" id="issue" style="margin-top:8px">又有新問題</button>` : '<button class="btn danger" id="issue">有問題</button>'}</div>`;
+    + `<div style="margin-top:12px">${x ? '<button class="btn" id="solve">問題已處理（選處理方式）</button>' : so === 'hold' || so === 'pass' || so === 'void' ? `<button class="btn" id="reship">改成照常出貨（回去核對）</button><button class="btn danger" id="issue" style="margin-top:8px">又有新問題</button>` : '<button class="btn danger" id="issue">有問題</button>'}
+      ${o.prob && !b.cancel && !me.guest && !me.viewer ? probOpen(r, o) ? '<button class="btn ghost" id="pbOk" style="margin-top:8px">已換新託運單，可以寄了</button>' : `<p class="muted">✓ 資料不齊已處理：${esc(whoOf(probOk(r, o.slot)))} ${fmtTime(probOk(r, o.slot).at)} 換了新託運單 <button class="btn ghost small" id="pbNo">按錯了</button></p>` : ''}</div>`;
+  const pbY = $('#pbOk'), pbN = $('#pbNo'); if(pbY) pbY.onclick = () => setProbOk(r, o.slot, o, true); if(pbN) pbN.onclick = () => setProbOk(r, o.slot, o, false);
   const setChecked = (key, on, extra = {}) => {
     const tid = S.taskId;
     const willDone = on && o.items.every(it => String(it.k) === String(key) || (r.checked || {})[pkey(o.slot, it.k)]);
     toggleMark(r, 'checked', pkey(o.slot, key), {val: extra, label: (o.items.find(i => String(i.k) === String(key)) || {}).name, slot: o.slot, onDone: () => {
       if(!willDone || x) return;
-      buzz([40, 60, 40]); toast(`${o.slot} 號籃核對完成`);
+      buzz([40, 60, 40]); if(probOpen(r, o)) probSheet(o); else toast(`${o.slot} 號籃核對完成`);
       api.addLog(tid, {action:'checked', round:r.no, slot:o.slot, seq:o.seq, orderId:o.id}).catch(() => {});   // 異動紀錄：誰在什麼時候核對完哪一籃
     }});
   };
@@ -1908,7 +1961,7 @@ function openFindSheet(){
         <div class="t">${F.scope === 'task' ? `第 ${h.r.no} 波 ` : ''}${h.o.slot} 號籃${nmD(h.o.name)}</div>
         <div class="s">單序 ${h.o.seq}・${esc(h.o.id)}・末三碼 ${esc(h.o.p3)}${shipO(h.r, h.o) ? '・' + esc(shipO(h.r, h.o)) : ''}</div>
         <div class="s">${h.o.items.map(it => itemTxt(it) + '×' + esc(it.qty)).join('、')}</div>
-        <div class="s">${C.size ? `<span class="pill ${h.exact ? 'ok' : ''}">${h.exact ? '完全符合' : '還有其他商品'}</span> ` : ''}${h.b.issue ? '<span class="pill warn">有問題</span>' : h.b.hold ? '<span class="pill">保留不出貨</span>' : h.b.pass ? '<span class="pill ok">例外放行</span>' : h.b.done ? '<span class="pill">已檢查</span>' : h.b.c ? `<span class="pill pri">檢查中 ${h.b.c}/${h.b.n}</span>` : ''}</div></div></div>`).join('')}</div>`;
+        <div class="s">${C.size ? `<span class="pill ${h.exact ? 'ok' : ''}">${h.exact ? '完全符合' : '還有其他商品'}</span> ` : ''}${probOpen(h.r, h.o) ? '<span class="pill prob">資料不齊</span> ' : ''}${h.b.issue ? '<span class="pill warn">有問題</span>' : h.b.hold ? '<span class="pill">保留不出貨</span>' : h.b.pass ? '<span class="pill ok">例外放行</span>' : h.b.done ? '<span class="pill">已檢查</span>' : h.b.c ? `<span class="pill pri">檢查中 ${h.b.c}/${h.b.n}</span>` : ''}</div></div></div>`).join('')}</div>`;
     sh.querySelectorAll('[data-s]').forEach(bt => bt.onclick = () => { F.scope = bt.dataset.s; draw(); });
     const fq = $('#fq'); fq.oninput = () => { F.q = fq.value.trim(); const pos = fq.selectionStart; draw(); const n = $('#fq'); n.focus(); n.setSelectionRange(pos, pos); };
     sh.querySelectorAll('[data-p]').forEach(bt => bt.onclick = () => { const k = bt.dataset.p; C.has(k) ? C.delete(k) : C.add(k); draw(); });
@@ -2046,7 +2099,7 @@ async function downloadStaffStats(t, all, mark = true){
       const lastC = checks.at(-1);
       if(b.done && !b.cancel && lastC) P.get(lastC.by).check++;   // 一籃算給最後核對完的人
       baskets.push([r.no, shipO(r, o), o.slot, posText(o.slot), o.seq, o.id, o.name,
-        b.voided ? '確定取消' : b.cancel ? '取消' : b.issue ? '有問題' : b.hold ? '保留不出貨' : b.pass ? '例外放行' : b.done ? '可包裝' : b.c ? '檢查中' : '未檢查', [...placers.values()].join('、'), checkersOf(r, o).join('、'),
+        b.voided ? '確定取消' : b.cancel ? '取消' : b.issue ? '有問題' : b.hold ? '保留不出貨' : b.pass ? '例外放行' : (b.done ? '可包裝' : b.c ? '檢查中' : '未檢查') + (probOpen(r, o) ? '（資料不齊，先不寄）' : ''), [...placers.values()].join('、'), checkersOf(r, o).join('、'),
         b.done && lastC ? fullTime(lastC.at) : '', iss ? `${ISSUE[iss.type] || iss.type}${iss.note ? '：' + iss.note : ''}${sv ? `→ 處理：${OUTCOME[sv.outcome || 'ship']}${sv.note ? '：' + sv.note : ''}（${sv.byName || sv.by} ${fullTime(sv.at)}）` : ''}` : '', iss ? (iss.byName || iss.by) : '', qtyOk.join('；')]);
     });
   });
