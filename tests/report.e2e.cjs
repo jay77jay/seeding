@@ -41,6 +41,12 @@ const ok = (name, cond, extra = '') => { if(cond){ pass++; console.log('✓', na
     // 28 日收 3 單、29 日才出：回頭看 28 日，通路應該是「未處理 3」
     const late = data => { const g = run([T('甲店1228-1', ['7-11', '7-11', '7-11'], {done: '2026-12-29', pack: pk({own: 3})})], {data, items: [[FEE, 3]]}); return g.st + ' ' + row(g, '未處理'); };
     z.late = [late({未處理: 3}), late({}), late({'7-11': 3})].join();
+    // 送出後取消（24 日收、28 日取消）
+    const cs = (id, qty = [1]) => ({id, day: D, at: 1, ship: '7-11', qty}), old24 = o => T('甲店1224-1', ['7-11'], {recv: '2026-12-24', done: '', ...o}), DEF = {a: [{name: FEE, price: 15}, {name: sn[0], price: 10}, {name: sn[1], price: 20}]};
+    const cxl = (tasks, names, extra = {}) => { const g = repBuild({date: D, ship: {vendors: ['甲店'], channels: ['7-11', '取消'], data: {}}, custs: [{id: 'a', name: '甲店'}], procs: {a: names}, defs: DEF, tasks, sets: {}, recs: [], send: true, logs: {'2026-12-24': {a: {at: 0}}}, ...extra})[0]; return g.send ? g.st + ' ' + JSON.stringify(g.send.ship) + g.send.items.map(i => i.name.replace('訂單處理費', '費') + i.qty + i.remark).join('|') + '=' + g.send.total : g.st; };
+    z.cx1 = cxl([T('甲店1228-1', ['7-11', '7-11'], {pack: pk({own: 2})}), old24({cancels: [cs('A2'), cs('A5')]})], [FEE]);
+    z.cx2 = cxl([old24({cancels: [cs('B1', [1]), cs('B2', [1, 1])]})], sn);
+    z.cx3 = cxl([old24({cancels: [cs('C1')]})], ['紙板']);
     // 平台單 3 單新竹（客戶提供託運單）＋線下 1 單新竹（公司客代）
     const off = set => row(run([m('甲店1228-1 3單', ['新竹', '新竹', '新竹']), m('甲店1228-2 (線下出貨1單)', ['新竹'])], {names: [FEE, HD], items: [[HD, 3]], set: {label: 'cust', ...set}}), HD);
     z.off = [off({}), off({off: 'own'}), off({off: 'own', src: {'甲店1228-2 (線下出貨1單)': 'cust'}})].join();
@@ -62,6 +68,9 @@ const ok = (name, cond, extra = '') => { if(cond){ pass++; console.log('✓', na
   eq('只剩包材紀錄：ERP 名稱比通路名稱長也對得到，不會拆成兩家', R.longName, '1,大大甲店'); eq('只剩包材紀錄：自取不收宅配處理費', R.pickup, '8/8');
   eq('線下單：沒設照平常、設公司客代就不收、單一任務改的優先', R.off, '4/3,3/3,4/3');
   eq('隔天才出的：收單日要填未處理，沒填或填成實際物流都要提醒', R.late, 'ok 3/3,diff 3/0,diff 3/0');
+  eq('同一天有新單也有取消：分兩列，不會互相抵掉', R.cx1, 'ready {"7-11":2,"取消":2}費2|費-2取消：A2（12/24 收）、A5（12/24 收）=0');
+  eq('分單瓶／2 件以上的，照那張單的件數扣', R.cx2, 'ready {"取消":2}費(單瓶)-1取消：B1（12/24 收）|費(2件以上)-1取消：B2（12/24 收）=-30');
+  eq('不收訂單處理費的，只填通路取消', R.cx3, 'ready {"取消":1}=0');
   eq('大型專案', R.big, 'manual'); eq('沒有播種任務', R.manual, 'manual'); eq('取消的不算', R.cancel, '全家,7-112');
   // ===== 畫面 =====
   await page.evaluate(() => { __demo.task.name = '家物市' + repRecvMMDD(); __demo.task.project = '家物市'; __demo.emit(); function repRecvMMDD(){ return twDay(Date.now()).slice(5).replace('-', ''); } });

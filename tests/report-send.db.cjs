@@ -23,7 +23,7 @@ const SEND = {wh: '汐止倉', date: D, vendor: '甲店', cid: 'a', cname: '甲�
   }, PORT);
   // 清空再放基本資料
   const reset = (docs = {}) => page.evaluate(async docs => {
-    for(const c of ['records', 'warehouses/汐止倉/data', 'warehouses/汐止倉/notes']) for(const d of (await DB.owner.collection(c).get()).docs) await d.ref.delete();
+    for(const c of ['records', 'warehouses/汐止倉/data', 'warehouses/汐止倉/notes', 'report_sends']) for(const d of (await DB.owner.collection(c).get()).docs) await d.ref.delete();
     for(const [p, v] of Object.entries(docs)) await DB.owner.doc(p).set(v);
   }, {'hub_settings/users': {'reg@x.com': {name: '登記人', warehouses: ['汐止倉']}, 'reg2@x.com': {name: '登記人二', warehouses: ['汐止倉']}}, 'hub_settings/global': {admins: []}, 'warehouses/w5': {name: '汐止倉'}, ...docs});
   const send = (who, x) => page.evaluate(([who, x]) => reportApi(DB[who]).repSend(x).then(() => '已送出', e => e.message), [who, x]);
@@ -71,6 +71,27 @@ const SEND = {wh: '汐止倉', date: D, vendor: '甲店', cid: 'a', cname: '甲�
   same('被擋下時備註也不寫', await note() || null, null);
   await reset(); await send('reg', {...N, items: [], total: 0});
   same('沒有工序要登記時，不寫空的工序', [await ship(), await recs()], [{甲店: {'7-11': 3}}, []]);
+
+  // ===== 6. 收回：只收回這次送的 =====
+  const undo = (who = 'reg') => page.evaluate(([who, x]) => reportApi(DB[who]).repUndo(x).then(() => '已收回', e => e.message), [who, {wh: '汐止倉', date: D, cid: 'a', by: who + '@x.com'}]);
+  const dayDoc = 'warehouses/汐止倉/data/' + D, noteDoc = 'warehouses/汐止倉/notes/' + D;
+  await reset({[dayDoc]: {甲店: {全家: 0}, 乙店: {新竹: 7}}, [noteDoc]: {totalNotes: {甲店: '司機晚到', 乙店: '乙的備註'}}, 'records/h2': {...hand, cid: 'b', cname: '乙店'}});
+  const before = [await ship(), await note(), await recs()];
+  await send('reg', N); same('收回成功', await undo(), '已收回');
+  same('通路、備註、工序都回到送出前，別家的沒動', [await ship(), await note(), await recs()], before);
+  same('收回後可以重新送', [await send('reg', N), (await recs()).length], ['已送出', 2]);
+  same('重新送之後還能再收回', await undo(), '已收回');
+  same('已經收回了，再按一次', await undo(), '沒有可以收回的紀錄');
+  await reset(); await send('reg', SEND); same('別的登記人不能收回我送的', [await undo('reg2'), (await recs()).length], ['只有送出的人或管理員可以收回', 1]);
+  same('讀得到當天送了哪些', await page.evaluate(async d => Object.entries(await reportApi(DB.reg).repSends('汐止倉', d)).map(([c, s]) => [c, s.by, s.ship]), D), [['a', 'reg@x.com', {'7-11': 3}]]);
+  await reset({[dayDoc]: {甲店: {全家: 5}}}); same('別人手填的不能收回', [await undo(), await ship()], ['沒有可以收回的紀錄', {甲店: {全家: 5}}]);
+
+  await reset(); await send('reg', N); await page.evaluate(p => DB.owner.doc(p).set({甲店: {'7-11': 4}}, {merge: true}), dayDoc);
+  same('送出後通路被改過 → 不收回', await undo(), '送出後有人改過通路，沒有收回，請到原本的頁面改');
+  same('改過的數字和工序都還在', [await ship(), (await recs()).length], [{甲店: {'7-11': 4}}, 1]);
+  await reset(); await send('reg', N); await page.evaluate(async () => { const d = (await DB.owner.collection('records').get()).docs[0], r = d.data(); r.items[0].qty = 9; r.items[0].sub = 135; r.total = 135; await d.ref.set(r); });
+  same('送出後工序被改過 → 不收回', await undo(), '送出後有人改過工序，沒有收回，請到原本的頁面改');
+  same('工序維持改過的，通路也沒動', [(await recs())[0].total, await ship()], [135, {甲店: {'7-11': 3}}]);
 
   await browser.close(); console.log(`\n${pass} 通過、${fail} 失敗`); process.exit(fail ? 1 : 0);
 })().catch(e => { console.log('✗ 中斷', e.message); process.exit(1); });

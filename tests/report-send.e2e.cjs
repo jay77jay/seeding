@@ -85,6 +85,46 @@ const same = (name, got, want) => ok(name, JSON.stringify(got) === JSON.stringif
     same('工序只有包材，不再收訂單處理費', await page.evaluate(() => __demoRep.recs.map(r => [r.items.map(i => [i.name, i.qty]).sort((a, b) => a[0] < b[0] ? -1 : 1), r.total])), [[[['俬儲紙箱[M](46-60)', 3], ['寄件處理[超商](小)(<60)', 3]], 51]]);
   }catch(e){ ok('第 5b 項跑完', false, e.message.split('\n').slice(0, 3).join(' ')); }
 
+  // ===== 6. 收回 =====
+  try{
+    const {page, card} = await open(); let say = '', yes = false; page.on('dialog', d => { say = d.message(); yes ? d.accept() : d.dismiss(); });
+    await page.click('#rpSend'); await page.click('#rpGo'); await card.getByText('✓ 一致').waitFor(); await card.locator('[data-tog]').click();
+    ok('看得到是誰送的', /測試員.*送出/.test(await card.innerText()), await card.innerText());
+    await card.locator('[data-undo]').click(); await page.waitForTimeout(200);
+    ok('先問一次，說清楚會拿掉什麼', /家物市/.test(say) && /通路/.test(say) && /工序/.test(say), say);
+    same('按取消就不動', await page.evaluate(() => [__demoRep.ship.data, __demoRep.recs.length]), [{家物市: {'7-11': 3}}, 1]);
+    yes = true; await card.locator('[data-undo]').click(); await page.getByText('已收回').waitFor(); await page.locator('#rpSend').waitFor();
+    same('收回後通路、工序都清掉，可以重新送', await page.evaluate(() => [__demoRep.ship.data, __demoRep.recs]), [{}, []]);
+    ok('收回後就沒有收回按鈕', await card.locator('[data-undo]').count() === 0);
+    await page.click('#rpSend'); await page.click('#rpGo'); await card.getByText('✓ 一致').waitFor();
+    await page.evaluate(() => { me.email = 'other@test'; me.admin = false; me.packReg = true; render(); });
+    ok('別的登記人看得到誰送的，但不能收回', /送出/.test(await card.innerText()) && await card.locator('[data-undo]').count() === 0);
+    await page.evaluate(() => { me.admin = true; render(); }); ok('管理員可以收回', await card.locator('[data-undo]').count() === 1);
+  }catch(e){ ok('第 6 項跑完', false, e.message.split('\n').slice(0, 3).join(' ')); }
+
+  // ===== 7. 昨天收、已送出，今天才取消：今天通路填「取消 1」、工序補 −1 並備註訂單編號 =====
+  const cancelled = async sent => { const o = await open();
+    o.y = await o.page.evaluate(async sent => { const day = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Taipei'}).format(new Date(Date.now() - 864e5)), [, m, d] = day.split('-');
+      Object.assign(__demo.task, {name: '家物市' + m + d + '-1', doneDay: ''}); const r = __demo.rounds[0]; r.checked = {}; r.list = JSON.stringify([{seq: 1, id: 'A1'}, {seq: 2, id: 'A2'}, {seq: 3, id: 'A3'}]); delete r._l;
+      r.issues = {2: {type: 'cancel', at: Date.now(), by: 'x'}};
+      __demoRep.sends = sent ? {[day + '_c3']: {cid: 'c3', date: day, vendor: '家物市', by: 'me@test', at: Date.now() - 36e5}} : {};
+      await openReport(); return +m + '/' + +d; }, sent); return o; };
+  try{
+    const {page, card, y} = await cancelled(true);
+    await page.click('#rpSend'); const box = await page.locator('#rpConfirm').innerText();
+    ok('確認畫面看得到取消 1、處理費 −1 和訂單編號', /取消\s*1/.test(box) && /訂單處理費[^\n]*A2[^\n]*-1/.test(box), box);
+    await page.click('#rpGo'); await card.getByText('✓ 一致').waitFor();
+    same('通路：取消 1', await page.evaluate(() => __demoRep.ship.data), {家物市: {取消: 1}});
+    same('工序：−1、扣 15 元、備註訂單編號', await page.evaluate(() => __demoRep.recs.map(r => [r.items.map(i => [i.name, i.qty, i.sub, i.remark]), r.total])), [[[['訂單處理費', -1, -15, `取消：A2（${y} 收）`]], -15]]);
+    await card.locator('[data-tog]').click(); ok('取消不會重複列兩次', !/另外填了/.test(await card.innerText())); await card.locator('[data-tog]').click();
+    await page.click('#rpPrev'); await page.locator('#rpSum').waitFor(); await card.waitFor(); await card.locator('[data-tog]').click();
+    ok('回頭看昨天，還是算 3 單（當天已經收過）', /訂單處理費\s+3\s/.test(await card.innerText()), await card.innerText());
+  }catch(e){ ok('第 7 項跑完', false, e.message.split('\n').slice(0, 3).join(' ')); }
+  try{
+    const {page, card} = await cancelled(false); await card.locator('[data-tog]').click(); const t = await card.innerText();
+    ok('昨天不是一鍵送出的：不自動扣，請人看，列出訂單編號', /要看/.test(t) && /A2/.test(t) && await page.locator('#rpSend').count() === 0, t);
+  }catch(e){ ok('第 7 項（手填）跑完', false, e.message.split('\n').slice(0, 3).join(' ')); }
+
   // ===== 8. 不是登記人不能送出 =====
   try{
     const {page} = await open();
