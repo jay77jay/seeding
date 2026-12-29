@@ -38,6 +38,9 @@ const ok = (name, cond, extra = '') => { if(cond){ pass++; console.log('✓', na
     g = run([T('甲店1228-1', ['7-11'], {pack: pk({boxM: 1, boxL: 1})})], {data: {'7-11': 1}, items: [[FEE, 1], ['俬儲紙箱(中)', 2]], names: [FEE, '俬儲紙箱(小)', '俬儲紙箱(中)'], set: {map: {'紙箱 M': '俬儲紙箱(中)', '紙箱 L': '俬儲紙箱(中)'}}}); z.map = row(g, '俬儲紙箱(中)');
     z.nop = [run([T('甲店1228-1', ['7-11'])], {data: {'7-11': 1}, items: [[FEE, 1]]}).st, run([T('甲店1228-1', ['7-11'])], {data: {'7-11': 1}, items: [[FEE, 1]], set: {noPack: true}}).st].join();
     z.big = run([T('甲店1228-1', ['7-11'], {big: true})], {}).st; z.manual = run([], {data: {'7-11': 3}}).st;
+    // 28 日收 3 單、29 日才出：回頭看 28 日，通路應該是「未處理 3」
+    const late = data => { const g = run([T('甲店1228-1', ['7-11', '7-11', '7-11'], {done: '2026-12-29', pack: pk({own: 3})})], {data, items: [[FEE, 3]]}); return g.st + ' ' + row(g, '未處理'); };
+    z.late = [late({未處理: 3}), late({}), late({'7-11': 3})].join();
     // 平台單 3 單新竹（客戶提供託運單）＋線下 1 單新竹（公司客代）
     const off = set => row(run([m('甲店1228-1 3單', ['新竹', '新竹', '新竹']), m('甲店1228-2 (線下出貨1單)', ['新竹'])], {names: [FEE, HD], items: [[HD, 3]], set: {label: 'cust', ...set}}), HD);
     z.off = [off({}), off({off: 'own'}), off({off: 'own', src: {'甲店1228-2 (線下出貨1單)': 'cust'}})].join();
@@ -58,6 +61,7 @@ const ok = (name, cond, extra = '') => { if(cond){ pass++; console.log('✓', na
   eq('名稱對不到不猜', R.ask, 'diff紙箱 M=,寄件處理[超商](小)(<60)='); eq('記住的對應會加總', R.map, '2/2'); eq('包材沒填要提醒、可設定別的工具算', R.nop, 'diff,ok');
   eq('只剩包材紀錄：ERP 名稱比通路名稱長也對得到，不會拆成兩家', R.longName, '1,大大甲店'); eq('只剩包材紀錄：自取不收宅配處理費', R.pickup, '8/8');
   eq('線下單：沒設照平常、設公司客代就不收、單一任務改的優先', R.off, '4/3,3/3,4/3');
+  eq('隔天才出的：收單日要填未處理，沒填或填成實際物流都要提醒', R.late, 'ok 3/3,diff 3/0,diff 3/0');
   eq('大型專案', R.big, 'manual'); eq('沒有播種任務', R.manual, 'manual'); eq('取消的不算', R.cancel, '全家,7-112');
   // ===== 畫面 =====
   await page.evaluate(() => { __demo.task.name = '家物市' + repRecvMMDD(); __demo.task.project = '家物市'; __demo.emit(); function repRecvMMDD(){ return twDay(Date.now()).slice(5).replace('-', ''); } });

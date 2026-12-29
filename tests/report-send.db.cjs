@@ -23,7 +23,7 @@ const SEND = {wh: '汐止倉', date: D, vendor: '甲店', cid: 'a', cname: '甲�
   }, PORT);
   // 清空再放基本資料
   const reset = (docs = {}) => page.evaluate(async docs => {
-    for(const c of ['records', 'warehouses/汐止倉/data']) for(const d of (await DB.owner.collection(c).get()).docs) await d.ref.delete();
+    for(const c of ['records', 'warehouses/汐止倉/data', 'warehouses/汐止倉/notes']) for(const d of (await DB.owner.collection(c).get()).docs) await d.ref.delete();
     for(const [p, v] of Object.entries(docs)) await DB.owner.doc(p).set(v);
   }, {'hub_settings/users': {'reg@x.com': {name: '登記人', warehouses: ['汐止倉']}, 'reg2@x.com': {name: '登記人二', warehouses: ['汐止倉']}}, 'hub_settings/global': {admins: []}, 'warehouses/w5': {name: '汐止倉'}, ...docs});
   const send = (who, x) => page.evaluate(([who, x]) => reportApi(DB[who]).repSend(x).then(() => '已送出', e => e.message), [who, x]);
@@ -60,6 +60,17 @@ const SEND = {wh: '汐止倉', date: D, vendor: '甲店', cid: 'a', cname: '甲�
   await reset({['warehouses/汐止倉/data/' + D]: {乙店: {新竹: 7}}});
   same('兩家同時送都成功', await both(SEND, {...SEND, vendor: '丙店', cid: 'c', cname: '丙店', ship: {黑貓: 4}}), ['已送出', '已送出']);
   same('三家的數字都在', await ship(), {乙店: {新竹: 7}, 甲店: {'7-11': 3}, 丙店: {黑貓: 4}});
+
+  // ===== 5. 備註寫在通路頁的「今日處理總數備註」，別人寫的不蓋掉 =====
+  const note = () => page.evaluate(async d => (await DB.owner.doc('warehouses/汐止倉/notes/' + d).get()).data(), D), N = {...SEND, note: '含 12/28 收的 3 單'};
+  await reset(); await send('reg', N);
+  same('沒有備註時直接寫', await note(), {totalNotes: {甲店: '含 12/28 收的 3 單'}});
+  await reset({['warehouses/汐止倉/notes/' + D]: {channelNotes: {甲店: {'7-11': '早上收'}}, totalNotes: {甲店: '司機晚到', 乙店: '乙的備註'}}}); await send('reg', N);
+  same('原本有備註就接在後面，別家和通路備註都還在', await note(), {channelNotes: {甲店: {'7-11': '早上收'}}, totalNotes: {甲店: '司機晚到；含 12/28 收的 3 單', 乙店: '乙的備註'}});
+  await reset({['warehouses/汐止倉/data/' + D]: {甲店: {全家: 5}}}); await send('reg', N);
+  same('被擋下時備註也不寫', await note() || null, null);
+  await reset(); await send('reg', {...N, items: [], total: 0});
+  same('沒有工序要登記時，不寫空的工序', [await ship(), await recs()], [{甲店: {'7-11': 3}}, []]);
 
   await browser.close(); console.log(`\n${pass} 通過、${fail} 失敗`); process.exit(fail ? 1 : 0);
 })().catch(e => { console.log('✗ 中斷', e.message); process.exit(1); });

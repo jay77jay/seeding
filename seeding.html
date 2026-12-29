@@ -230,7 +230,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-21-1 撿貨／播種／檢查的勾只有本人能取消（老闆誤把同仁撿好的取消掉）；任務發布者和 Hub 管理員可以代為取消，要先確認，log 記 action:'markUndo'（of／ofName＝原本勾的人）。
      打勾改用 transaction（api.mark）：先查最新紀錄，別人已經勾了就保留對方的，不會蓋掉名字。這只是防誤點，firestore.rules 沒有鎖。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-29-2';
+const SEED_VERSION = '2026-12-29-3';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -538,7 +538,7 @@ function demoApi(){
     async setPackSettings(patch){ packSettings = {...packSettings, ...patch}; },
     // 今日回報示範：通路、工序手填的假資料；__demoRep 可以改
     async repShip(){ const r = window.__demoRep; return JSON.parse(JSON.stringify(r.ship)); },
-    async repSend(x){ const r = window.__demoRep, {vendor, ship, wh, ...rec} = JSON.parse(JSON.stringify(x)); if(r.recs.some(d => d.cid === x.cid)) throw new Error('工序已經有人登記了，沒有送出'); if(Object.values(r.ship.data[vendor] || {}).some(n => parseInt(n))) throw new Error('通路已經有人填了，沒有送出'); r.ship.data[vendor] = ship; r.recs.push(rec); },
+    async repSend(x){ const r = window.__demoRep, {vendor, ship, wh, note, ...rec} = JSON.parse(JSON.stringify(x)); if(r.recs.some(d => d.cid === x.cid)) throw new Error('工序已經有人登記了，沒有送出'); if(Object.values(r.ship.data[vendor] || {}).some(n => parseInt(n))) throw new Error('通路已經有人填了，沒有送出'); r.ship.data[vendor] = ship; if(note) (r.notes = r.notes || {})[vendor] = note; if(rec.items.length) r.recs.push(rec); },
     async repRecords(){ return JSON.parse(JSON.stringify(window.__demoRep.recs)); },
     async repPacks(){ return Object.values(packs).map(d => JSON.parse(JSON.stringify(d))); },
     async repSettings(){ return JSON.parse(JSON.stringify(window.__demoRep.sets)); },
@@ -2460,12 +2460,14 @@ function reportApi(db){
       const qs = await db.collection('records').where('wh', '==', w.id).where('date', '==', x.date).get(sv);
       if(qs.docs.some(d => d.data().cid === x.cid)) throw new Error('工序已經有人登記了，沒有送出');
       const day = wdoc(x.wh).collection('data').doc(x.date), rec = db.collection('records').doc(`rep_${w.id}_${x.date}_${x.cid}`);   // 固定編號：同一家同一天只會有一筆，兩個人同時按也不會重複
+      const memo = wdoc(x.wh).collection('notes').doc(x.date);   // 通路頁的「今日處理總數備註」
       await db.runTransaction(async b => {
-        const [cur, old] = await Promise.all([b.get(day), b.get(rec)]);
+        const [cur, old, nt] = await Promise.all([b.get(day), b.get(rec), x.note ? b.get(memo) : null]);
         if(old.exists) throw new Error('工序已經有人登記了，沒有送出');
         if(Object.values((cur.data() || {})[x.vendor] || {}).some(n => parseInt(n))) throw new Error('通路已經有人填了，沒有送出');
         b.set(day, {[x.vendor]: x.ship}, {merge: true});
-        b.set(rec, {wh: w.id, cid: x.cid, cname: x.cname, date: x.date, items: x.items, total: x.total, createdAt: x.createdAt, createdBy: x.createdBy});
+        if(x.note){ const had = ((nt.data() || {}).totalNotes || {})[x.vendor]; b.set(memo, {totalNotes: {[x.vendor]: had ? `${had}；${x.note}` : x.note}}, {merge: true}); }
+        if(x.items.length) b.set(rec, {wh: w.id, cid: x.cid, cname: x.cname, date: x.date, items: x.items, total: x.total, createdAt: x.createdAt, createdBy: x.createdBy});
       });
     },
   };
@@ -2539,7 +2541,7 @@ function repOne(g, x, D){
   const set = x.sets[g.cid] || {}, names = x.procs[g.cid] || [], rows = [], asks = [], notes = [], sum = {}, act = {}, sp = {}, unsure = [];
   x.recs.filter(r => r.cid === g.cid).forEach(r => (r.items || []).forEach(i => { sum[i.name] = (sum[i.name] || 0) + (i.isOpen ? 1 : Number(i.qty) || 0); }));
   Object.entries(x.ship.data[g.vendor] || {}).forEach(([c, n]) => { n = parseInt(n) || 0; if(!n) return; if(REP_SPECIAL.test(c)) sp[c] = n; else { const k = repKey(c) || c; act[k] = (act[k] || 0) + n; } });
-  const T = g.tasks.filter(t => !t.big), big = g.tasks.filter(t => t.big), done = T.filter(t => t.done === D), recv = T.filter(t => t.recv === D), open = recv.filter(t => t.done !== D);
+  const T = g.tasks.filter(t => !t.big), big = g.tasks.filter(t => t.big), done = T.filter(t => t.done === D), recv = T.filter(t => t.recv === D), open = recv.filter(t => !t.done), late = recv.filter(t => t.done > D);   // open＝還沒出完；late＝後來才出完（那天在通路算「未處理」）
   const row = (sec, label, exp, a, note = '') => rows.push({sec, label, exp, act: a, ok: exp === a, note});
   const out = {...g, title: g.vendor || g.cname || g.key.slice(2), rows, asks, notes, unsure, open, big, sp, set, names, feeMode: '', srcTasks: []};
   if(big.length) notes.push(`大型專案不在這裡算，請自己填：${big.map(t => t.name).join('、')}`);
@@ -2558,9 +2560,11 @@ function repOne(g, x, D){
     if(unk && !coarse) asks.push(`有 ${unk} 單只寫「宅配」或空白，請在下面選預設物流。`);
     const old = done.filter(t => t.recv < D); if(old.length) notes.push(`含${old.map(t => ` ${+t.recv.slice(5, 7)}/${+t.recv.slice(8)} 收的「${t.name}」${t.n} 單`).join('、')}`);
   }
+  const pend = [...open, ...late].reduce((n, t) => n + t.n, 0); if(g.vendor && (pend || sp.未處理)) row('通路', '未處理', pend, sp.未處理 || 0, late.length ? `後來才出：${late.map(t => `${t.name}（${+t.done.slice(5, 7)}/${+t.done.slice(8)}）`).join('、')}` : '');
+  delete sp.未處理;
   if(Object.keys(sp).length) notes.push('通路另外填了：' + Object.entries(sp).map(([k, n]) => `${k} ${n}`).join('、'));
   const cx = T.reduce((n, t) => n + (t.cancel || 0), 0); if(cx) notes.push(`播種取消 ${cx} 單（沒有算進去）`);
-  if(open.length) notes.push(`還沒完成：${open.map(t => `${t.name}（${t.n} 單）`).join('、')}，通路先算「未處理」`);
+  if(open.length) notes.push(`還沒完成：${open.map(t => `${t.name}（${t.n} 單）`).join('、')}，通路算「未處理」`);
   if(g.cid && names.length){
     // ---- 訂單處理費（收單日）
     const fees = names.filter(n => RE_FEE.test(n)), one = fees.find(n => /單瓶|單件/.test(n)), many = fees.find(n => /2件以上|多件/.test(n));
@@ -2599,8 +2603,8 @@ function repOne(g, x, D){
   } else if(g.cid) asks.push('這家在 ERP 沒有工序。');
   out.nDiff = rows.filter(r => !r.ok).length;
   out.st = open.length ? 'todo' : out.nDiff || asks.length ? 'diff' : 'ok';
-  const blank = !Object.keys(act).length && !Object.keys(sp).length && !x.recs.some(r => r.cid === g.cid);
-  if(x.send && out.st === 'diff' && blank && !asks.length && !unsure.length && !big.length){ out.send = repPayload(out, x); if(out.send) out.st = 'ready'; }
+  const blank = !Object.values(x.ship.data[g.vendor] || {}).some(n => parseInt(n)) && !x.recs.some(r => r.cid === g.cid);
+  if(x.send && out.st !== 'ok' && blank && !asks.length && !unsure.length && !big.length){ out.send = repPayload(out, x); if(out.send && !open.length) out.st = 'ready'; }   // 還沒出完的不進一鍵送出，要自己按「先送出」
   return out;
 }
 // 要寫進通路、工序的內容。有一項對不到通路欄位或 ERP 單價就不送（回傳 null）
@@ -2615,7 +2619,10 @@ function repPayload(g, x){
   const use = defs.filter(p => qty[p.name]);
   if(use.length !== Object.keys(qty).length || use.some(p => p.type === 'open' || !Number.isFinite(p.price))) return null;
   const items = use.map(p => ({name: p.name, price: p.price, qty: qty[p.name], sub: Math.round(qty[p.name] * p.price), remark: '', isOpen: false}));
-  return {vendor: g.vendor, cid: g.cid, cname: g.cname, ship, items, total: items.reduce((a, i) => a + i.sub, 0)};
+  // 之前收、今天才出的：通路備註寫哪天收的幾單
+  const from = {}; g.tasks.forEach(t => { if(!t.big && t.done === x.date && t.recv < x.date) from[t.recv] = (from[t.recv] || 0) + t.n; });
+  const note = Object.keys(from).length ? '含 ' + Object.keys(from).sort().map(d => `${+d.slice(5, 7)}/${+d.slice(8)} 收的 ${from[d]} 單`).join('、') : '';
+  return {vendor: g.vendor, cid: g.cid, cname: g.cname, note, ship, items, total: items.reduce((a, i) => a + i.sub, 0)};
 }
 // ---- 讀資料（一次約 300～500 筆：當天任務的波次、包材紀錄、工序、通路、有活動的客戶工序）
 async function repLoad(wh, date){
@@ -2648,7 +2655,7 @@ async function openReport(date){
 function repConfirm(gs){
   const R = S.rep, line = (k, n) => `<tr><td>${esc(k)}</td><td style="text-align:right;font-weight:700">${n}</td></tr>`;
   $('#sheet').innerHTML = `<div id="rpConfirm"><h3>要送出這 ${gs.length} 家嗎？</h3><div class="muted">${esc(R.wh)}・${esc(R.date)}，會寫進出貨通路紀錄和工序計費。</div>
-    ${gs.map(g => `<div class="card" style="margin:10px 0"><b>${esc(g.title)}</b><table class="lt">${Object.entries(g.send.ship).map(([k, n]) => line(k, n)).join('')}${g.send.items.map(i => line(i.name, i.qty)).join('')}</table></div>`).join('')}
+    ${gs.map(g => `<div class="card" style="margin:10px 0"><b>${esc(g.title)}</b><table class="lt">${Object.entries(g.send.ship).map(([k, n]) => line(k, n)).join('')}${g.send.items.map(i => line(i.name, i.qty)).join('')}</table>${g.send.note ? `<div class="muted" style="margin-top:6px">通路備註：${esc(g.send.note)}</div>` : ''}</div>`).join('')}
     <div class="row"><button class="btn ghost" id="rpNo">先不要</button><button class="btn" id="rpGo">確定送出</button></div></div>`;
   $('#modal').hidden = false; $('#rpNo').onclick = () => { $('#modal').hidden = true; };
   $('#rpGo').onclick = async () => {
@@ -2672,17 +2679,18 @@ function renderReport(app){
     ${g.unsure.length ? `<div style="margin-top:10px"><b>包材名稱對應</b><div class="muted">左邊是播種的名稱，右邊是這家在 ERP 的工序。確認一次就會記住。</div>
       ${g.unsure.map((u, k) => `<label class="muted">${esc(u.label)}（${u.q} 個）${sel(`data-map="${i}|${k}"`, u.name, [['', '— 請選工序 —'], ...g.names.map(n => [n, n])])}</label>`).join('')}
       <button class="btn sec small" data-mapok="${i}" style="margin-top:8px">對應都正確，記住</button></div>` : ''}</details>`;
-  const ready = gs.filter(g => g.st === 'ready');
+  const ready = gs.filter(g => g.st === 'ready'), canSend = !R.busy && !R.err && me.packReg && !me.viewer;
   app.innerHTML = `<div class="banner info">試算版：只比對，不會寫進通路和工序，數字不對請照舊到原本的頁面改。</div>
     <div class="row" style="margin-bottom:10px"><button class="btn ghost small" id="rpPrev" style="flex:none" aria-label="前一天">‹</button><input type="date" id="rpDate" value="${esc(R.date)}" style="padding:8px;border:1px solid var(--line);border-radius:8px;min-width:0"><button class="btn ghost small" id="rpNext" style="flex:none" aria-label="後一天">›</button><button class="btn ghost small" id="rpLoad" style="flex:none" ${R.busy ? 'disabled' : ''}>重新讀取</button></div>
     ${R.err ? `<div class="banner cancel" style="font-size:16px">讀取失敗：${esc(R.err)}。下面的數字可能不是最新的，請按「重新讀取」。</div>` : ''}
     ${R.busy ? '<div class="card muted">讀取中…</div>' : ''}
     ${R.x ? `<div class="card" id="rpSum"><b>${esc(R.wh)}</b>・${Object.entries(REP_ST).filter(([k]) => k !== 'ready' || REP_SEND).map(([k, s]) => `${s.t} ${cnt(k)} 家`).join('・')}${R.at ? `<div class="muted">${fmtTime(R.at)} 讀取</div>` : ''}</div>` : ''}
-    ${ready.length && !R.busy && !R.err && me.packReg && !me.viewer ? `<button class="btn" id="rpSend" style="margin-bottom:10px">送出 ${ready.length} 家</button>` : ''}
+    ${ready.length && canSend ? `<button class="btn" id="rpSend" style="margin-bottom:10px">送出 ${ready.length} 家</button>` : ''}
     <div class="list">${gs.map((g, i) => { const op = R.open.has(g.key), bad = g.rows.filter(r => !r.ok);
       return `<div class="card" style="margin:0" data-g="${esc(g.key)}"><div class="row" data-tog="${i}" style="cursor:pointer"><div><b style="font-size:17px">${esc(g.title)}</b>${g.cname && g.cname !== g.title ? ` <span class="muted">ERP：${esc(g.cname)}</span>` : ''}
         <div class="muted">${g.tasks.length ? `${g.tasks.length} 個任務` : '沒有播種任務'}${bad.length ? `・<span style="color:var(--warn)">${bad.length} 項不一樣</span>` : ''}${g.unsure.length ? `・${g.unsure.length} 個名稱要確認` : ''}</div></div><span class="pill ${REP_ST[g.st].c}" style="flex:none">${REP_ST[g.st].t}</span></div>
-        ${op ? `${g.asks.map(a => `<div class="banner note">${esc(a)}</div>`).join('')}${g.rows.length ? table(g) : ''}${g.notes.map(n => `<div class="muted" style="margin-top:6px">${esc(n)}</div>`).join('')}${me.viewer ? '' : setup(g, i)}` : ''}</div>`; }).join('') || (R.x && !R.busy ? '<div class="card muted">這天沒有任何資料。</div>' : '')}</div>`;
+        ${op ? `${g.asks.map(a => `<div class="banner note">${esc(a)}</div>`).join('')}${g.rows.length ? table(g) : ''}${g.notes.map(n => `<div class="muted" style="margin-top:6px">${esc(n)}</div>`).join('')}${g.st === 'todo' && g.send && canSend ? `<button class="btn sec" data-early="${i}" style="margin-top:10px">今天出不完，先送出（${g.open.reduce((n, t) => n + t.n, 0)} 單填「未處理」）</button>` : ''}${me.viewer ? '' : setup(g, i)}` : ''}</div>`; }).join('') || (R.x && !R.busy ? '<div class="card muted">這天沒有任何資料。</div>' : '')}</div>`;
+  app.querySelectorAll('[data-early]').forEach(b => b.onclick = () => repConfirm([gs[+b.dataset.early]]));
   const sb = $('#rpSend'); if(sb) sb.onclick = () => repConfirm(ready);
   $('#rpPrev').onclick = () => openReport(dayShift(R.date, -1)); $('#rpNext').onclick = () => openReport(dayShift(R.date, 1)); $('#rpLoad').onclick = () => openReport(R.date);
   $('#rpDate').onchange = e => { if(e.target.value) openReport(e.target.value); };

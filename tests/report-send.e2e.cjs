@@ -58,6 +58,33 @@ const same = (name, got, want) => ok(name, JSON.stringify(got) === JSON.stringif
     ok('這家不能再送', await page.locator('#rpSend').count() === 0);
   }catch(e){ ok('第 2 項跑完', false, e.message.split('\n').slice(0, 3).join(' ')); }
 
+  // ===== 5a. 收單日還沒出完：訂單費全算、出完的填實際物流、沒出完的填「未處理」=====
+  try{
+    const {page, card} = await open();
+    await page.evaluate(async () => { const md = __demo.task.name.slice(3, 7); __demo.newTask(); Object.assign(S.tasks.find(t => t.id === 'demo2'), {name: '家物市' + md + '-2', project: '家物市', client: '', doneDay: ''}); await openReport(); });
+    await card.getByText('未完成', {exact: true}).waitFor();
+    ok('還沒出完的不會混在一鍵送出裡', await page.locator('#rpSend').count() === 0);
+    await card.locator('[data-tog]').click(); const b = card.locator('[data-early]');
+    ok('可以單獨先送出，按鈕寫清楚幾單會填未處理', /3 單.*未處理/.test(await b.innerText()));
+    await b.click(); ok('一樣要先確認數字', /未處理\s*3/.test(await page.locator('#rpConfirm').innerText()));
+    await page.click('#rpGo'); await page.getByText('已送出').waitFor();
+    same('通路：7-11 3、未處理 3', await page.evaluate(() => __demoRep.ship.data), {家物市: {'7-11': 3, 未處理: 3}});
+    same('工序：訂單處理費 6 單全算，包材只算出完的 3 單', await page.evaluate(() => __demoRep.recs.map(r => [r.items.map(i => [i.name, i.qty]).sort((a, b) => b[1] - a[1]), r.total])), [[[['訂單處理費', 6], ['俬儲紙箱[M](46-60)', 3], ['寄件處理[超商](小)(<60)', 3]], 141]]);
+    ok('送過就不能再先送出', await card.locator('[data-early]').count() === 0);
+  }catch(e){ ok('第 5a 項跑完', false, e.message.split('\n').slice(0, 3).join(' ')); }
+
+  // ===== 5b. 出貨日：昨天收的今天出完，填實際物流、不再收訂單費，並備註 =====
+  try{
+    const {page, card} = await open();
+    const y = await page.evaluate(async () => { const y = new Date(Date.now() - 864e5), [m, d] = new Intl.DateTimeFormat('en-US', {timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit'}).format(y).split('/');
+      __demo.task.name = '家物市' + m + d + '-1'; await openReport(); return +m + '/' + +d; });
+    await page.getByText('可以送出', {exact: true}).waitFor(); await page.click('#rpSend');
+    ok('確認畫面看得到備註', (await page.locator('#rpConfirm').innerText()).includes(`含 ${y} 收的 3 單`));
+    await page.click('#rpGo'); await card.getByText('✓ 一致').waitFor();
+    same('通路填實際物流，備註哪天收的幾單', await page.evaluate(() => [__demoRep.ship.data, __demoRep.notes]), [{家物市: {'7-11': 3}}, {家物市: `含 ${y} 收的 3 單`}]);
+    same('工序只有包材，不再收訂單處理費', await page.evaluate(() => __demoRep.recs.map(r => [r.items.map(i => [i.name, i.qty]).sort((a, b) => a[0] < b[0] ? -1 : 1), r.total])), [[[['俬儲紙箱[M](46-60)', 3], ['寄件處理[超商](小)(<60)', 3]], 51]]);
+  }catch(e){ ok('第 5b 項跑完', false, e.message.split('\n').slice(0, 3).join(' ')); }
+
   // ===== 8. 不是登記人不能送出 =====
   try{
     const {page} = await open();
