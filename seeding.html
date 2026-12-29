@@ -222,7 +222,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      Cloud Function（本 repo notify/，codebase notify）發送。sw.js 收推播、點通知開任務清單；manifest.webmanifest 讓 iPhone 能加入主畫面（iPhone 一定要從主畫面開才有推播）。
    包材紀錄（v2026-12-09-1）：pack_records/{taskId}（不跟任務一起刪）：taskId、taskName、project、wh、status（open｜registered）、expected{超商,蝦皮,宅配}（應填單數）、
      entries{ 亂碼id: {ship（超商｜蝦皮｜宅配）,items{包材代碼:數量},by,byName,at,editedBy?,editedAt?} }、registeredBy/ByName/At。
-     任務 pack＝{n（外包裝數）,short（還差幾單）,reg（已登記）,at} 給清單顯示「包材未填」。pack_settings/config.registrars[]：登記人名單（只有 Hub 超級管理員能改）
+     任務 pack＝{n（外包裝數）,short（還差幾單）,reg（已登記）,at} 給清單顯示「包材未填」。pack_settings/config.registrars[]：登記人名單（只有 Hub 超級管理員能改）；cleaners[]：誰會看到「任務即將自動刪除」提示（v2026-12-29-1，空的＝發布者＋Hub 超級管理員）
    v2026-12-14-2 工序：包材紀錄可加 ERP 該客戶的工序（品檢QC、貼標放DM、剪標、換袋、紙板…），items 的 key 是「p:工序名稱」（照 ERP 原名，登記不會對錯）；
      依任務 project 對 ERP customers（同倉）找客戶，對不到讓同仁選一次，存在 pack_records 的 cid／cname。只有按「工序」時才讀 ERP（warehouses、customers、processes）。
    v2026-12-14-3 工序改成搜尋；常用工序（☆）釘到「② 包材」那排直接點。pack_proc_pins/{ERP 客戶 cid}＝{names[]（ERP 工序名）,updatedAt,updatedBy}，
@@ -230,7 +230,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-21-1 撿貨／播種／檢查的勾只有本人能取消（老闆誤把同仁撿好的取消掉）；任務發布者和 Hub 管理員可以代為取消，要先確認，log 記 action:'markUndo'（of／ofName＝原本勾的人）。
      打勾改用 transaction（api.mark）：先查最新紀錄，別人已經勾了就保留對方的，不會蓋掉名字。這只是防誤點，firestore.rules 沒有鎖。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-28-3';
+const SEED_VERSION = '2026-12-29-1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -890,9 +890,11 @@ function autoCloseDone(ts){
    v2026-12-17-3 大型專案不問刪除，只隱藏（勾「顯示已結束的任務」還看得到，要刪再從任務裡手動刪） */
 const snoozeKey = id => 'seedDelSnooze_' + id;
 const snoozed = id => { try{ return localStorage.getItem(snoozeKey(id)) === todayTW(); }catch(e){ return false; } };
+// v2026-12-29-1 只有名單上的人會被問；名單空的照舊（發布者＋Hub 超級管理員）；名單讀不到就先不問
+const asksCleanup = t => !!me.cleaners && !me.viewer && (me.cleaners.length ? me.cleaners.includes(me.email) : t.createdBy === me.email || me.admin);
 function askCleanup(){
   if(S.view !== 'tasks' || !me || !$('#modal').hidden || S.cleaning) return;
-  const t = S.tasks.find(x => x.status === 'closed' && pastDone(x) && !isBig(x) && (x.createdBy === me.email || me.admin) && !snoozed(x.id) && !S.warned['del_' + x.id]);
+  const t = S.tasks.find(x => x.status === 'closed' && pastDone(x) && !isBig(x) && asksCleanup(x) && !snoozed(x.id) && !S.warned['del_' + x.id]);
   if(!t) return;
   S.warned['del_' + t.id] = 1;
   const m = $('#modal'), sh = $('#sheet'); m.hidden = false;
@@ -2203,17 +2205,23 @@ function renderPacks(app){
         ${packShortN(d, exp) ? `<span class="pill warn">${esc(packShortText(d, exp))}</span>` : '<span class="pill ok">已填完</span>'}</div>`; }).join('') || `<div class="card muted">目前沒有待登記的${tab === 'big' ? '大型專案' : '日常出貨'}包材紀錄。</div>`}</div>
     ${me.admin ? `<div class="card" style="margin-top:14px"><b>登記人名單</b><p class="muted" style="margin:4px 0 8px">可以按「已登記 ERP」的人（Google 帳號，一行一個）。Hub 超級管理員本來就可以。只有超級管理員能改這份名單。</p>
       <textarea id="regList" rows="4" style="width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px">${esc((me.packRegs || []).join('\n'))}</textarea>
-      <button class="btn sec" id="regSave" style="margin-top:8px">儲存名單</button></div>` : ''}`;
+      <button class="btn sec" id="regSave" style="margin-top:8px">儲存名單</button></div>
+    <div class="card"><b>刪除任務提示名單</b><p class="muted" style="margin:4px 0 8px">任務做完隔天，只有這些人打開播種頁會看到「下載人員統計／刪除任務」的提示（Google 帳號，一行一個）。沒寫在這裡的人都不會看到，包含發布者和超級管理員。名單空白＝發布任務的人和超級管理員都會看到。</p>
+      ${me.cleaners ? '' : '<div class="banner cancel" style="font-size:15px">名單沒有讀到，請重新整理再改。</div>'}
+      <textarea id="clnList" rows="4" style="width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px" ${me.cleaners ? '' : 'disabled'}>${esc((me.cleaners || []).join('\n'))}</textarea>
+      <button class="btn sec" id="clnSave" style="margin-top:8px" ${me.cleaners ? '' : 'disabled'}>儲存名單</button></div>` : ''}`;
   app.querySelectorAll('[data-pt]').forEach(b => b.onclick = () => { S.packTab = b.dataset.pt; try{ localStorage.setItem('seedPackTab', S.packTab); }catch(e){} render(); });
   app.querySelectorAll('[data-pk]').forEach(el => el.onclick = () => { S.packFrom = 'packs'; S.view = 'pack'; S.pf = null; watchPackOf(el.dataset.pk); render(); window.scrollTo(0, 0); });
-  const rs = $('#regSave'); if(rs) rs.onclick = async () => {
-    const list = [...new Set($('#regList').value.split(/[\s,，、;；]+/).map(x => x.trim().toLowerCase()).filter(Boolean))];
+  const saver = (btn, box, field, done) => { const rs = $(btn); if(rs) rs.onclick = async () => {
+    const list = [...new Set($(box).value.split(/[\s,，、;；]+/).map(x => x.trim().toLowerCase()).filter(Boolean))];
     const bad = list.filter(x => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
     if(bad.length) return toast('這幾個不是 email：' + bad.join('、'), 5000);
     rs.disabled = true;
-    try{ await api.setPackSettings({registrars: list, updatedAt: Date.now(), updatedBy: me.email}); me.packRegs = list; toast('已儲存登記人名單'); }catch(e){ toast('儲存失敗：' + e.message, 5000); }
+    try{ await api.setPackSettings({[field]: list, updatedAt: Date.now(), updatedBy: me.email}); done(list); }catch(e){ toast('儲存失敗：' + e.message, 5000); }
     rs.disabled = false;
-  };
+  }; };
+  saver('#regSave', '#regList', 'registrars', l => { me.packRegs = l; toast('已儲存登記人名單'); });
+  saver('#clnSave', '#clnList', 'cleaners', l => { me.cleaners = l; toast(l.length ? `已儲存：只有這 ${l.length} 人會看到刪除提示` : '名單是空的：發布者和超級管理員會看到刪除提示', 4000); });
 }
 // ---- 包材紀錄頁
 const packCanEdit = d => !me.viewer && !me.guest && !(d && d.status === 'registered');
@@ -2862,7 +2870,7 @@ api.onAuth(async (user, err) => {
   else try{ const st = await api.getSettings(); me.locMgr = me.admin || (st.locAdmins || []).map(x => String(x).toLowerCase()).includes(me.email); me.locAdmins = st.locAdmins || []; }
   catch(e){ me.locMgr = me.admin; me.locAdmins = []; }
   me.packReg = me.admin; me.packRegs = [];
-  if(!me.viewer) try{ const ps = await api.getPackSettings(); me.packRegs = (ps.registrars || []).map(x => String(x).toLowerCase()); me.packReg = me.admin || me.packRegs.includes(me.email); }catch(e){}
+  if(!me.viewer) try{ const ps = await api.getPackSettings(); me.packRegs = (ps.registrars || []).map(x => String(x).toLowerCase()); me.packReg = me.admin || me.packRegs.includes(me.email); me.cleaners = (ps.cleaners || []).map(x => String(x).toLowerCase()); }catch(e){}
   if(!me.warehouses.length && !me.admin){ renderLogin(`${me.email} 的 Hub 帳號還沒有設定倉庫，請聯絡管理員到 Hub 勾選你所屬的倉庫。`); return; }
   // 雲端的選擇優先；讀不到（網路慢、離線）4 秒後改用這支手機上次的選擇，不卡住
   let cloud = null; if(!me.viewer) try{ cloud = await Promise.race([api.getWhPref(me.email), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 4000))]); }catch(e){ cloud = null; }
