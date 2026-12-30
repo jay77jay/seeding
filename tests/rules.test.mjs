@@ -2,7 +2,7 @@
 //   npx firebase emulators:exec --only firestore --project demo-seeding "node tests/rules.test.mjs firestore.rules"
 //   port 跟著模擬器（FIRESTORE_EMULATOR_HOST），8080 被佔時在 firebase.json 改 port 即可。2026-11-30 模擬器實跑 69 項全過。
 import {initializeTestEnvironment, assertSucceeds, assertFails} from '@firebase/rules-unit-testing';
-import {doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, getDocs, query, where} from 'firebase/firestore';
+import {doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, getDocs, query, where, deleteField} from 'firebase/firestore';
 import {readFileSync} from 'fs';
 
 const env = await initializeTestEnvironment({projectId: 'demo-seeding', firestore: {rules: readFileSync(process.argv[2], 'utf8'), host: '127.0.0.1', port: Number((process.env.FIRESTORE_EMULATOR_HOST || ':8080').split(':').pop())}});
@@ -161,6 +161,40 @@ await t('匿名 讀帳務', false, getDoc(doc(anon, 'billing/b1')));
 await t('匿名 送開通申請', false, setDoc(doc(anon, 'hub_access_requests/x@x.com'), {email: 'x@x.com', name: 'X', status: 'pending', at: 1}));
 await t('匿名 報到', true, setDoc(doc(anon, 'seeding_guests/anon1'), {taskId: 't1', code: 'CODE1', name: '王小明', at: 1}));
 await t('臨時 讀任務 t1', true, getDoc(doc(anon, 'seeding_tasks/t1')));
+// ── 臨時人員在批次（kind:'batch'）只能檢查包裝（2026-12-30）；散單照舊可以撿貨、處理問題
+await env.withSecurityRulesDisabled(async c => {
+  const db = c.firestore(), cx = {type: 'cancel', by: 'a@x.com', at: 1}, sh = {type: 'short', by: 'a@x.com', at: 1};
+  await setDoc(doc(db, 'seeding_tasks/t1/rounds/b001'), {kind: 'batch', no: 1, n: 9, list: '[]', picked: {start: {by: 'a@x.com'}}, placed: {}, checked: {}, issues: {'5': sh, '6': cx}});
+  await setDoc(doc(db, 'seeding_tasks/t1/rounds/b002'), {kind: 'batch', no: 2, n: 9, list: '[]'});   // 還沒有任何紀錄的批次
+  await setDoc(doc(db, 'seeding_tasks/t1/rounds/002'), {no: 2, issues: {'3': sh}});
+});
+const B1 = () => doc(anon, 'seeding_tasks/t1/rounds/b001'), IS = (type, x = {}) => ({type, note: '', seq: 7, by: 'guest:anon1', byName: '王小明（臨時）', at: 1, ...x});
+await t('臨時 批次開始包裝', true, updateDoc(B1(), {'placed.start': {by: 'guest:anon1', at: 1}}));
+await t('臨時 批次記斷點', true, updateDoc(B1(), {'placed.cp_1': {from: 1, to: 3, by: 'guest:anon1', at: 1}}));
+await t('臨時 批次包裝完成', true, updateDoc(B1(), {'checked.done': {by: 'guest:anon1', at: 1}}));
+await t('臨時 批次取消完成', true, updateDoc(B1(), {'checked.done': deleteField()}));
+await t('臨時 批次回報缺件', true, updateDoc(B1(), {'issues.7': IS('short'), issueKey: '7'}));
+await t('臨時 批次更新同一筆', true, updateDoc(B1(), {'issues.7': IS('wrong'), issueKey: '7'}));
+await t('臨時 批次再回報另一筆', true, updateDoc(B1(), {'issues.8': IS('extra'), issueKey: '8'}));
+await t('臨時 批次回報整批缺 N 份', true, updateDoc(B1(), {'issues.all': IS('short', {n: 2}), issueKey: 'all'}));
+await t('臨時 批次更新同仁回報的那筆', true, updateDoc(B1(), {'issues.5': IS('short'), issueKey: '5'}));
+await t('臨時 還沒有問題紀錄的批次回報', true, updateDoc(doc(anon, 'seeding_tasks/t1/rounds/b002'), {'issues.1': IS('other'), issueKey: '1'}));
+await t('臨時 批次按撿好了', false, updateDoc(B1(), {'picked.done': {by: 'guest:anon1', at: 1}}));
+await t('臨時 批次改貨放哪裡', false, updateDoc(B1(), {'picked.place': {text: 'x'}}));
+await t('臨時 批次取消別人的撿貨', false, updateDoc(B1(), {'picked.start': deleteField()}));
+await t('臨時 批次按已處理', false, updateDoc(B1(), {'issues.5.solved': {by: 'guest:anon1', at: 1}, issueKey: '5'}));
+await t('臨時 批次按已處理（不帶 issueKey）', false, updateDoc(B1(), {'issues.5.solved': {by: 'guest:anon1', at: 1}}));
+await t('臨時 批次標取消', false, updateDoc(B1(), {'issues.9': IS('cancel'), issueKey: '9'}));
+await t('臨時 批次把取消改成缺件', false, updateDoc(B1(), {'issues.6': IS('short'), issueKey: '6'}));
+await t('臨時 批次刪掉問題', false, updateDoc(B1(), {'issues.5': deleteField(), issueKey: '5'}));
+await t('臨時 批次夾帶改另一筆', false, updateDoc(B1(), {'issues.7': IS('short', {at: 9}), 'issues.6': IS('short'), issueKey: '7'}));
+await t('臨時 批次冒用同仁名義回報', false, updateDoc(B1(), {'issues.9': IS('short', {by: 'a@x.com'}), issueKey: '9'}));
+await t('臨時 批次改成不是批次', false, updateDoc(B1(), {kind: 'x'}));
+await t('臨時 散單撿貨', true, updateDoc(doc(anon, 'seeding_tasks/t1/rounds/002'), {'picked.3_0': {by: 'guest:anon1', at: 1}}));
+await t('臨時 散單處理問題', true, updateDoc(doc(anon, 'seeding_tasks/t1/rounds/002'), {'issues.3.solved': {outcome: 'ship', by: 'guest:anon1', at: 1}}));
+await t('員工 批次按撿好了', true, updateDoc(doc(staff, 'seeding_tasks/t1/rounds/b001'), {'picked.done': {by: 'a@x.com', at: 1}}));
+await t('員工 批次按已處理', true, updateDoc(doc(staff, 'seeding_tasks/t1/rounds/b001'), {'issues.5.solved': {by: 'a@x.com', at: 1}}));
+await t('員工 批次標取消', true, updateDoc(doc(staff, 'seeding_tasks/t1/rounds/b001'), {'issues.9': {type: 'cancel', by: 'a@x.com', at: 1}}));
 await t('臨時 記錄播種', true, updateDoc(doc(anon, 'seeding_tasks/t1/rounds/001'), {'placed.9_0': {by: 'guest', at: 1}}));
 
 // ── 包材紀錄（2026-12-09）：員工填、登記人（名單或超級管理員）登記後鎖定、不能刪；名單只有超級管理員能改

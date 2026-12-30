@@ -206,13 +206,32 @@ service cloud.firestore {
         && invite(request.resource.data.code).active == true
         && invite(request.resource.data.code).taskId == request.resource.data.taskId;
     }
+    // 批次（kind:'batch'）：撿貨是同仁做，臨時人員只檢查包裝（2026-12-30）
+    // 可以記開始／斷點／完成、回報問題；不能動撿貨紀錄（撿好了、放哪裡），不能按「已處理」、不能標取消
+    // 回報問題一次一筆：播種頁把那一筆的 key 寫在 issueKey，規則才知道要檢查哪一筆
+    function guestBatchOk() {
+      let ch = request.resource.data.diff(resource.data).affectedKeys();
+      return ch.hasOnly(['placed', 'checked', 'issues', 'issueKey'])
+        && (!ch.hasAny(['issues']) || guestIssueOk());
+    }
+    function guestIssueOk() {
+      let k = request.resource.data.issueKey;
+      let was = resource.data.get('issues', {});
+      let now = request.resource.data.issues;
+      return now.diff(was).affectedKeys().hasOnly([k])
+        && now[k].type in ['short', 'extra', 'wrong', 'other']
+        && !('solved' in now[k])
+        && now[k].by == 'guest:' + request.auth.uid
+        && was.get(k, {}).get('type', '') != 'cancel';
+    }
     // 被邀請的那一個任務：可以看；每一波只能更新撿貨／播種／檢查／負責人／問題回報（不能取消、標優先、結束或刪除任務）
     match /seeding_tasks/{taskId} {
       allow get: if isGuest() && guestTask() == taskId;
       match /rounds/{rid} {
         allow read: if isGuest() && guestTask() == taskId;
         allow update: if isGuest() && guestTask() == taskId
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['picked', 'placed', 'checked', 'owners', 'issues']);
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['picked', 'placed', 'checked', 'owners', 'issues', 'issueKey'])
+          && (resource.data.get('kind', '') != 'batch' || guestBatchOk());
       }
       match /log/{logId} {
         allow create: if isGuest() && guestTask() == taskId;

@@ -238,8 +238,9 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
      打勾改用 transaction（api.mark）：先查最新紀錄，別人已經勾了就保留對方的，不會蓋掉名字。這只是防誤點，firestore.rules 沒有鎖。
    v2026-12-29-5 資料不齊：order-batcher v2.39 起，orders[]／批次 list 的單可帶 prob（原因）。照常核對包好、放暫存區先不寄；換好新託運單由同仁解除，記在 probOk.<籃號或單序>＝stamp（臨時人員不能按）。
    v2026-12-30-1 任務自動結束（autoCloseDone）、清單上刪除時，臨時人員 QR Code 也停用；已結束任務留下的舊碼，有人打開清單時補停，停好記 guestOff＝那個碼。
+   v2026-12-30-2 臨時人員在批次不能動撿貨紀錄、不能按已處理、不能標取消：後台規則也擋（原本只有畫面沒按鈕），見 guestIssue。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-30-1';
+const SEED_VERSION = '2026-12-30-2';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -1449,6 +1450,9 @@ function openBatchCp(b, o){
   };
   $('#mClose').onclick = () => { m.hidden = true; };
 }
+// v2026-12-30-2 臨時人員回報批次問題要帶 issueKey（firestore.rules 用它檢查那一筆）。規則還是舊版時不認得這個欄位會被擋，改成不帶再存一次
+const guestIssue = (rid, key, patch) => !me.guest ? api.updateRound(S.taskId, rid, patch)
+  : api.updateRound(S.taskId, rid, {...patch, issueKey: key}).catch(e => { if(e.code !== 'permission-denied') throw e; return api.updateRound(S.taskId, rid, patch); });
 function openBatchIssue(b, o){
   const m = $('#modal'), sh = $('#sheet'); m.hidden = false;
   const key = o ? String(o.seq) : 'all', old0 = (b.issues || {})[key], old = old0 && !old0.solved ? old0 : null;
@@ -1469,7 +1473,7 @@ function openBatchIssue(b, o){
     if(!o && type === 'short' && !(n > 0)) return toast('請填缺幾份');
     if(!o && type === 'other' && !note) return toast('請寫說明');
     try{
-      await api.updateRound(S.taskId, b.id, {[`issues.${key}`]: {type, note, ...(!o && type === 'short' ? {n} : {}), ...(o ? {seq: Number(o.seq), orderId: o.id, name: o.name} : {}), ...stamp()}});
+      await guestIssue(b.id, key, {[`issues.${key}`]: {type, note, ...(!o && type === 'short' ? {n} : {}), ...(o ? {seq: Number(o.seq), orderId: o.id, name: o.name} : {}), ...stamp()}});
       api.addLog(S.taskId, {action: 'batchIssue', batch: b.code, key, type, note, n}).catch(() => {});
       m.hidden = true; toast(me.guest ? '已回報。請把東西放旁邊，告訴現場同仁，其他單可以先包' : '已標記，批次卡會變紅提醒', me.guest ? 5000 : 2200); buzz(60);
     }catch(e){ toast('儲存失敗：' + e.message, 4000); }
