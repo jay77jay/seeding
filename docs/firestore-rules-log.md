@@ -2,6 +2,16 @@
 
 Hub 所有系統共用同一份規則。改規則前，先在 Firebase 模擬器跑 `tests/rules.test.mjs`；發布後若有異常，到 Firebase 後台 Firestore → 規則 → 左側版本紀錄還原。
 
+## 2026-12-30 播種臨時人員：批次只能檢查包裝
+
+- **為什麼**：批次的「撿好了」「已處理」「取消」，臨時人員的畫面沒有按鈕，但規則沒擋。
+- **改了什麼**（只收緊臨時人員在 `kind:'batch'` 的寫入；散單、員工、其他系統不變）
+  - 只能改 `placed`、`checked`、`issues`、`issueKey`；不能改 `picked`
+  - 問題一次一筆，key 要寫在 `issueKey`；只能是缺件／多件／拿錯／其他，不能帶 `solved`、不能標取消或蓋掉取消，`by` 必須是自己
+- **搭配**：播種頁 v2026-12-30-2 先上線。更舊的畫面回報批次問題會「儲存失敗」，重新整理即可。
+- **測試**：模擬器 194 項全過（新增 26 項）。
+- **發布**：2026-12-30 Claude 用 `firebase deploy --only firestore:rules`（Jay 同意）。發布前線上版＝repo 12/24 版（ruleset 9071e025…），**還原點就是那一版**。發布後線上版＝本機檔案（ruleset 27332eb5…）。
+
 ## 2026-12-24 線上點貨訪客：count_invites、count_guests、count_projects
 
 - **為什麼**：線上點貨（`goods-count`）要讓沒有 Hub 帳號的人掃 QR Code、填名字就能點貨（Jay 選的做法）。
