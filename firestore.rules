@@ -208,11 +208,29 @@ service cloud.firestore {
     }
     // 批次（kind:'batch'）：撿貨是同仁做，臨時人員只檢查包裝（2026-12-30）
     // 可以記開始／斷點／完成、回報問題；不能動撿貨紀錄（撿好了、放哪裡），不能按「已處理」、不能標取消
+    // 發布者／管理員在播種頁「臨時人員 QR Code」對那個人開放撿貨（seeding_guests.canPick，本人不能改）→ 可以多寫 picked
     // 回報問題一次一筆：播種頁把那一筆的 key 寫在 issueKey，規則才知道要檢查哪一筆
     function guestBatchOk() {
       let ch = request.resource.data.diff(resource.data).affectedKeys();
-      return ch.hasOnly(['placed', 'checked', 'issues', 'issueKey'])
+      return ch.hasOnly(['picked', 'placed', 'checked', 'issues', 'issueKey'])
+        && (!ch.hasAny(['picked']) || guestPickOk())
         && (!ch.hasAny(['issues']) || guestIssueOk());
+    }
+    // 開放撿貨的人：只能寫自己的、不能蓋掉或取消別人的撿貨紀錄；貨放哪裡（place）可以改
+    function guestPickOk() {
+      let was = resource.data.get('picked', {});
+      let now = request.resource.data.get('picked', {});
+      let ch = now.diff(was).affectedKeys();
+      return get(guestPath()).data.get('canPick', false) == true
+        && ch.hasOnly(['start', 'done', 'open', 'place'])
+        && (!ch.hasAny(['start']) || minePick(was, now, 'start'))
+        && (!ch.hasAny(['done']) || minePick(was, now, 'done'))
+        && (!ch.hasAny(['open']) || minePick(was, now, 'open'))
+        && (!('place' in now) || !ch.hasAny(['place']) || now.place.by == 'guest:' + request.auth.uid);
+    }
+    function minePick(was, now, k) {
+      return (!(k in was) || was[k].by == 'guest:' + request.auth.uid)
+        && (!(k in now) || now[k].by == 'guest:' + request.auth.uid);
     }
     function guestIssueOk() {
       let k = request.resource.data.issueKey;

@@ -239,8 +239,9 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-29-5 資料不齊：order-batcher v2.39 起，orders[]／批次 list 的單可帶 prob（原因）。照常核對包好、放暫存區先不寄；換好新託運單由同仁解除，記在 probOk.<籃號或單序>＝stamp（臨時人員不能按）。
    v2026-12-30-1 任務自動結束（autoCloseDone）、清單上刪除時，臨時人員 QR Code 也停用；已結束任務留下的舊碼，有人打開清單時補停，停好記 guestOff＝那個碼。
    v2026-12-30-2 臨時人員在批次不能動撿貨紀錄、不能按已處理、不能標取消：後台規則也擋（原本只有畫面沒按鈕），見 guestIssue。
+   v2026-12-30-3 發布者／管理員可以在「臨時人員 QR Code」對個別臨時人員開放批次撿貨（seeding_guests.canPick → me.pick，即時生效；以任務為單位）。仍不能按已處理、標取消、動別人的撿貨紀錄（規則也擋）。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-30-2';
+const SEED_VERSION = '2026-12-30-3';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -261,7 +262,7 @@ const api = DEMO ? demoApi() : fireApi();
 const ALL_WH = ['松江倉','承德倉','信義倉','東門倉','汐止倉','南京倉','中和倉'];   // 訪客可以看任何倉（規則允許讀全部播種任務）
 /* v2026-11-30-11 訪客（me.viewer）只能看：所有寫入一律擋下（規則也會擋，這裡先擋免得畫面先變了又跳回） */
 const VIEWER_MSG = '訪客只能看，不能修改';
-['join', 'updateRound', 'mark', 'updateTask', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setSettings', 'addLog', 'deleteTask', 'savePushSub', 'sendPush', 'savePackEntry', 'deletePackEntry', 'setPackStatus', 'setPackSettings', 'saveRepSetting', 'repSend', 'repUndo'].forEach(k => {
+['join', 'updateRound', 'mark', 'updateTask', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setGuestPick', 'setSettings', 'addLog', 'deleteTask', 'savePushSub', 'sendPush', 'savePackEntry', 'deletePackEntry', 'setPackStatus', 'setPackSettings', 'saveRepSetting', 'repSend', 'repUndo'].forEach(k => {
   const f = api[k]; if(f) api[k] = (...a) => me && me.viewer ? Promise.reject(new Error(VIEWER_MSG)) : f(...a);
 });
 
@@ -398,6 +399,8 @@ function fireApi(){
     createGuest(uid, x){ return db.collection('seeding_guests').doc(uid).set(x); },
     async createInvite(t){ const code = randCode(); await db.collection('seeding_invites').doc(code).set({taskId: t.id, taskName: t.name || '', wh: t.wh || '', active: true, createdBy: me.email, createdByName: me.name, at: Date.now()}); await T(t.id).update({guestCode: code}); return code; },
     setInviteActive(code, on){ return db.collection('seeding_invites').doc(code).update({active: on, [on ? 'reopenedAt' : 'stoppedAt']: Date.now(), [on ? 'reopenedBy' : 'stoppedBy']: me.email}); },
+    setGuestPick(uid, on){ return db.collection('seeding_guests').doc(uid).update({canPick: !!on, pickBy: me.email, pickAt: Date.now()}); },
+    watchGuest(uid, cb){ return db.collection('seeding_guests').doc(uid).onSnapshot(d => cb(d.exists ? d.data() : null), () => {}); },
     async listGuests(taskId){ const qs = await db.collection('seeding_guests').where('taskId', '==', taskId).get(); return qs.docs.map(d => ({uid: d.id, ...d.data()})).sort((a, b) => a.at - b.at); },
     setSettings(patch){ return db.collection('seeding_settings').doc('config').set(patch, {merge: true}); },
     async getRounds(taskId){ const qs = await T(taskId).collection('rounds').get(); return qs.docs.map(d => ({id:d.id, ...d.data()})).sort((a,b) => a.no - b.no); },
@@ -489,7 +492,7 @@ function demoApi(){
     entries: {e1: {ship: '超商', items: {boxM: 15, boxL: 5, bub: 6}, by: 'x@test', byName: '臨時工', at: Date.now() - 864e5 * 3}, e2: {ship: '宅配', items: {boxXL: 6, boxSA: 2, bubCol: 3}, by: 'x@test', byName: '臨時工', at: Date.now() - 864e5 * 3}}}};
   let packSettings = {registrars: []};
   window.__demoRep = {ship: {vendors: ['家物市', '極勁'], channels: ['7-11', '全家', '蝦皮', '新竹', '黑貓', '未處理', '取消'], data: {家物市: {'7-11': 2}}}, recs: [{cid: 'c3', cname: '家物市', items: [{name: '訂單處理費', qty: 2}]}], sets: {}};
-  window.__demo = {task, rounds, invites, emit, setPref, locDocs, newTask};   // __demo.setPref('me@test', '東門倉') 模擬在 Hub 換倉
+  window.__demo = {task, rounds, invites, guests, emit, setPref, locDocs, newTask};   // __demo.setPref('me@test', '東門倉') 模擬在 Hub 換倉
   return {
     onAuth(cb){ authCb = cb; setTimeout(() => cb(joinDemo ? guestUser : {email:'me@test', displayName:'測試員'}), 0); },
     login(){}, async logout(){ if(joinDemo){ guestUser = null; authCb(null); return; } location.reload(); },
@@ -517,6 +520,8 @@ function demoApi(){
     async getInvite(code){ return invites[code] ? {...invites[code]} : null; },
     async getGuest(uid){ return guests[uid] ? {...guests[uid]} : null; },
     async createGuest(uid, x){ guests[uid] = {...x}; },
+    async setGuestPick(uid, on){ guests[uid].canPick = !!on; emit(); },
+    watchGuest(uid, cb){ const f = () => cb(guests[uid] ? {...guests[uid]} : null); subs.add(f); f(); return () => subs.delete(f); },
     async createInvite(t){ const code = randCode(); invites[code] = {taskId: t.id, taskName: t.name, wh: t.wh, active: true, at: Date.now()}; pick(t.id)[0].guestCode = code; emit(); return code; },
     async setInviteActive(code, on){ invites[code].active = on; emit(); },
     async listGuests(taskId){ return Object.entries(guests).filter(([, g]) => g.taskId === taskId).map(([uid, g]) => ({uid, ...g})); },
@@ -1139,11 +1144,11 @@ function renderTask(app){
           ? `批次完成 <b>${bDone}</b> / ${S.batches.length} 批${bDoing ? `・🔄 ${bDoing} 批進行中` : ''}${bBad ? `・<span class="pill warn">${bBad} 批有問題</span>` : ''}`
           : `完成 <b>${nDone}</b> / ${S.rounds.length} 波${flags ? `・<span class="pill warn">${flags} 筆異動</span>` : ''}${iss ? `・<span class="pill warn">${iss} 籃有問題</span>` : ''}${held ? `・<span class="pill">${held} 籃保留</span>` : ''}`}</div></div>
         ${me.guest ? '' : '<button class="more" id="taskMore" aria-label="更多功能">⋯</button>'}</div>
-      ${me.guest ? `<div class="muted" style="margin-top:4px">👷 臨時人員：${esc(me.name)}</div>` : ''}
+      ${me.guest ? `<div class="muted" style="margin-top:4px">👷 臨時人員：${esc(me.name)}${me.pick ? '・可以撿貨' : ''}</div>` : ''}
       ${me.viewer ? `<div class="muted" id="viewerTag" style="margin-top:4px">👀 訪客（唯讀）：只能看進度，不能撿貨、播種、檢查</div>` : ''}
       ${tab === 'batch'
         ? `<div class="stages">${[['撿貨', bPk], ['包裝', bNd]].map(([l, a]) => `<span>${l}</span><div class="bar"><i style="width:${bN ? a / bN * 100 : 0}%${l === '包裝' ? ';background:var(--steel)' : ''}"></i></div><span class="n">${bN ? Math.round(a / bN * 100) : 0}%</span>`).join('')}</div>
-           <div class="muted">包好 ${fmtN(bNd)} / ${fmtN(bN)} 單・${me.guest ? '點一批進去看每單要裝什麼，照單序檢查、包裝。' : '批次不進播種籃：同仁先撿貨，撿好交給包裝的人照單序包。'}</div>`
+           <div class="muted">包好 ${fmtN(bNd)} / ${fmtN(bN)} 單・${noPick() ? '點一批進去看每單要裝什麼，照單序檢查、包裝。' : '批次不進播種籃：同仁先撿貨，撿好交給包裝的人照單序包。'}</div>`
         : `<div class="stages">${[['撿貨', pkn, pkt], ['播種', put, tot], ['檢查', ck, ckt]].map(([l, a, b]) =>
         `<span>${l}</span><div class="bar"><i style="width:${b ? a / b * 100 : 0}%${l === '檢查' ? ';background:var(--steel)' : ''}"></i></div><span class="n">${b ? Math.round(a / b * 100) : 0}%</span>`).join('')}</div>`}</div>
     ${stashCard(t)}
@@ -1242,7 +1247,8 @@ function batchCard(b){
 // v2026-12-28-1 篩選：全部／待撿貨／待包裝／完成；PT 只有「待包裝」「完成」
 const BF = {all: '全部', pick: '待撿貨', pack: '待包裝', done: '完成'};
 const bInF = (w, f) => f === 'all' || (f === 'done' ? w.fin : !w.fin && (f === 'pack' ? w.ready : !w.ready || w.picking));
-const bFilter = () => { const f = S.bf[S.taskId]; return me.guest ? (f === 'done' ? f : 'pack') : f || 'all'; };
+const noPick = () => !!me.guest && !me.pick;   // 臨時人員沒有開放撿貨：只檢查包裝
+const bFilter = () => { const f = S.bf[S.taskId]; return noPick() ? (f === 'done' ? f : 'pack') : f || 'all'; };
 function batchOverview(){
   const f = bFilter(), W = S.batches.map(b => [b, bState(b)]);
   const groups = new Map(), doneBad = [], done = [], units = xs => fmtN(xs.reduce((a, b) => a + bLive(b), 0));
@@ -1257,7 +1263,7 @@ function batchOverview(){
     + sec(`⚠️ 做完了，但還有問題沒處理・${doneBad.length} 批・${units(doneBad)} 單`, doneBad)
     + sec(`✓ 已完成・${done.length} 批・${units(done)} 單`, done);
   const cnt = k => W.filter(([, w]) => bInF(w, k)).length, wait = W.filter(([, w]) => !w.fin && !w.ready).length;
-  return `<div class="seg four" id="bSeg">${Object.entries(BF).filter(([k]) => !me.guest || k === 'pack' || k === 'done').map(([k, v]) => `<button data-bf="${k}" class="${k === f ? 'on' : ''}">${v} ${cnt(k)}</button>`).join('')}</div>`
+  return `<div class="seg four" id="bSeg">${Object.entries(BF).filter(([k]) => !noPick() || k === 'pack' || k === 'done').map(([k, v]) => `<button data-bf="${k}" class="${k === f ? 'on' : ''}">${v} ${cnt(k)}</button>`).join('')}</div>`
     + (f === 'pack' && wait ? `<p class="muted" id="bWaitNote" style="margin:0 2px 8px">另外 ${wait} 批還沒撿好，撿好會自動出現在這裡。</p>` : '')
     + (html || `<div class="card muted">${f === 'pack' ? (wait ? '目前沒有可以包的批次，請等撿貨同仁。' : '沒有要包裝的批次了。') : f === 'pick' ? '沒有要撿的批次了。' : '還沒有完成的批次。'}</div>`);
 }
@@ -1289,19 +1295,19 @@ function renderBatch(app, b){
       <div class="muted" style="margin-top:6px">每單內容</div>
       <ul class="lines">${(b.items || []).map(it => li(it, false)).join('')}</ul>
       <div class="muted" style="margin-top:10px">本批揀貨量（${bLive(b)} 單）</div>
-      <ul class="lines">${bPick(b).map(it => li(it, !me.guest)).join('')}</ul></div>
+      <ul class="lines">${bPick(b).map(it => li(it, !noPick())).join('')}</ul></div>
     ${probCard(b)}
-    ${me.guest ? '' : `<div class="card" id="pickCard"><b>① 撿貨</b>
+    ${noPick() ? '' : `<div class="card" id="pickCard"><b>① 撿貨</b>
       <div class="muted" style="margin-top:4px">${esc(pickLine(w) || '還沒有人撿')}</div>
       ${w.place ? `<div class="banner note">📦 貨放在：${esc(w.place)}</div>` : ''}
       ${w.fin ? '' : w.stage === 'pick' ? `<button class="btn" id="pStart" style="margin-top:8px">我來撿這批</button>
           <button class="btn ghost" id="pSolo" style="margin-top:8px">撿貨、包裝都我做</button>`
-        : w.picking ? `<button class="btn" id="pDone" style="margin-top:8px">撿好了，交給包裝</button>
+        : w.picking && (!me.guest || mine(w.ps)) ? `<button class="btn" id="pDone" style="margin-top:8px">撿好了，交給包裝</button>
           ${w.po ? '' : '<button class="btn ghost" id="pOpen" style="margin-top:8px">先開放包裝（還沒撿完，邊撿邊包）</button>'}` : ''}
-      ${w.fin || !(w.ps || w.pd) ? '' : `<div class="row" style="margin-top:8px">${w.pd && w.pd.solo ? '' : `<button class="btn ghost small" id="pPlace">${w.place ? '改' : '填'}貨放哪裡</button>`}
+      ${w.fin || !(w.ps || w.pd) || (me.guest && !mine(w.pd || w.ps)) ? '' : `<div class="row" style="margin-top:8px">${w.pd && w.pd.solo ? '' : `<button class="btn ghost small" id="pPlace">${w.place ? '改' : '填'}貨放哪裡</button>`}
         ${mine(w.pd || w.ps) && (w.pd || !w.st) ? `<button class="btn ghost small" id="pUndo">${w.pd ? '取消撿好（按錯時用）' : '不撿了，放回待撿貨'}</button>` : ''}</div>`}</div>`}
-    <div class="card" id="packCard"><b>${me.guest ? '檢查包裝' : '② 檢查包裝'}</b>
-      ${me.guest ? `<div class="muted" style="margin-top:4px">撿貨：${esc(pickLine(w) || '還沒有人撿')}</div>${w.place ? `<div class="banner note">📦 貨放在：${esc(w.place)}</div>` : ''}` : ''}
+    <div class="card" id="packCard"><b>${noPick() ? '檢查包裝' : '② 檢查包裝'}</b>
+      ${noPick() ? `<div class="muted" style="margin-top:4px">撿貨：${esc(pickLine(w) || '還沒有人撿')}</div>${w.place ? `<div class="banner note">📦 貨放在：${esc(w.place)}</div>` : ''}` : ''}
       ${w.dn ? `<div class="banner ok" style="margin:6px 0">✓ ${esc(whoOf(w.dn))} ${fmtTime(w.dn.at)} 完成</div>` : ''}
       ${!w.ready ? '<div class="banner info" id="packWait" style="margin:8px 0 0">貨還沒撿好，撿貨同仁交過來才能開始包。</div>' : `
       <div class="muted" style="margin-top:4px">${w.st ? `▶ ${esc(whoOf(w.st))} ${fmtTime(w.st.at)} 開始包裝` : '還沒有人開始包'}</div>
@@ -1312,7 +1318,7 @@ function renderBatch(app, b){
       ${w.dn && (!me.guest || w.dn.by === me.email) ? '<button class="btn ghost small" id="bUndo" style="margin-top:8px">取消完成（按錯時用）</button>' : ''}
       ${!w.fin ? `<button class="btn ghost" id="bCp" style="margin-top:8px">📍 記錄斷點（做到哪一單）</button>` : ''}
       ${!w.fin && w.st && !w.cv && mine(w.st) ? '<button class="btn ghost small" id="bUnstart" style="margin-top:8px">取消開始（按錯時用）</button>' : ''}`}
-      ${!me.guest || w.ready ? '<button class="btn ghost" id="bAll" style="margin-top:8px">回報整批問題（例如缺 N 份）</button>' : ''}</div>
+      ${!noPick() || w.ready ? '<button class="btn ghost" id="bAll" style="margin-top:8px">回報整批問題（例如缺 N 份）</button>' : ''}</div>
     ${cps.length ? `<div class="card"><b>斷點紀錄</b>${cv ? `<div class="muted" style="margin:4px 0 6px">已完成 <b>${cv.done}</b> / ${cv.total} 單${cv.gaps.length ? `・剩單序 ${esc(gapTxt(cv.gaps))}` : '・全部都有紀錄'}</div>` : ''}
       ${cps.map(c => `<div class="cpl ${c.del ? 'del' : ''}"><span class="w">${esc(whoOf(c))}　單序 ${esc(cpRange(c))}（${c.n || ''} 單）<br><small class="muted">${fmtTime(c.at)}${c.del ? `・已刪除 ${esc(whoOf(c.del))} ${fmtTime(c.del.at)}` : ''}</small></span>
         ${!c.del && !w.dn && (c.by === me.email || mgr) ? `<button class="btn ghost small" data-cpdel="${esc(c.k)}" style="flex:none">刪除</button>` : ''}</div>`).join('')}
@@ -1591,16 +1597,23 @@ async function guestSheet(t){
     const url = t.guestCode ? location.origin + location.pathname + '?join=' + encodeURIComponent(t.guestCode) : '';
     const gs = on ? await api.listGuests(t.id).catch(() => []) : [];
     sh.innerHTML = `<b style="font-size:18px">👷 臨時人員 QR Code</b>
-      <p class="muted" style="margin:4px 0 8px">臨時人員用自己的手機掃描、輸入姓名就能加入，<b>不需要 Google 帳號，也不會加進 Hub</b>。只看得到「${esc(t.name)}」這個任務，可以撿貨、播種、檢查、回報問題；批次只做「檢查包裝」（同仁撿好才會出現）；不能取消訂單、標優先、結束或刪除任務。</p>
+      <p class="muted" style="margin:4px 0 8px">臨時人員用自己的手機掃描、輸入姓名就能加入，<b>不需要 Google 帳號，也不會加進 Hub</b>。只看得到「${esc(t.name)}」這個任務，可以撿貨、播種、檢查、回報問題；批次只做「檢查包裝」（同仁撿好才會出現），要讓他也撿批次的貨，在下面按「開放撿貨」；不能取消訂單、標優先、結束或刪除任務。</p>
       ${on ? `<div id="qrBox" style="display:flex;justify-content:center;margin:8px 0"></div>
         <div class="list"><button class="btn ghost" id="qrCopy">複製報到網址</button>
         <button class="btn danger" id="qrStop">停用 QR Code</button></div>
         <p class="muted">停用後，已加入的臨時人員會立刻無法再操作。任務結束或刪除時也會自動停用。</p>
-        <b>已報到（${gs.length} 人）</b><div class="muted">${gs.map(g => `${esc(g.name)}（${fmtTime(g.at)}）`).join('、') || '還沒有人'}</div>`
+        <b>已報到（${gs.length} 人）</b>${gs.length ? `<div class="list" id="gList" style="margin-top:6px">${gs.map((g, i) => `<div class="item" style="cursor:default"><div class="main"><div class="t" style="font-size:16px">${esc(g.name)}</div><div class="s">${fmtTime(g.at)} 報到・${g.canPick ? '<b>撿貨＋包裝</b>' : '批次只包裝'}</div></div>
+          <button class="btn ghost small" data-gp="${i}" style="flex:none">${g.canPick ? '關閉撿貨' : '開放撿貨'}</button></div>`).join('')}</div>
+        <p class="muted">只對這個任務有效，對方的畫面會馬上改變。開放後仍不能按「已處理」、標取消。</p>` : '<div class="muted">還沒有人</div>'}`
       : `<p>${t.guestCode ? '目前 QR Code 已停用。' : '還沒有產生 QR Code。'}</p><button class="btn" id="qrNew">產生新的 QR Code</button>
         ${t.guestCode ? '<p class="muted">產生新的會換一個新碼，舊的 QR Code 不會恢復；已報到的人要重新掃描。</p>' : ''}`}
       <button class="btn ghost" id="qrClose" style="margin-top:10px">關閉</button>`;
     $('#qrClose').onclick = () => { m.hidden = true; };
+    sh.querySelectorAll('[data-gp]').forEach(el => el.onclick = async () => {
+      const g = gs[Number(el.dataset.gp)], on = !g.canPick; el.disabled = true;
+      try{ await api.setGuestPick(g.uid, on); toast(on ? `${g.name} 可以撿貨了` : `${g.name} 改回只包裝`); guestSheet(t); }
+      catch(e){ toast('沒有存到：' + e.message, 5000); el.disabled = false; }
+    });
     if(on){
       try{ await loadQr(); new QRCode($('#qrBox'), {text: url, width: 220, height: 220, correctLevel: QRCode.CorrectLevel.M}); }
       catch(e){ $('#qrBox').innerHTML = `<p class="muted">${esc(e.message)}，請改用「複製報到網址」</p>`; }
@@ -1638,14 +1651,21 @@ async function guestEnter(user, code){
       g = {taskId: inv.taskId, code, name, at: Date.now()};
       await api.createGuest(user.uid, g);
     }
-    me = {email: 'guest:' + user.uid, name: g.name + '（臨時）', guest: true, guestTask: g.taskId, warehouses: [], wh: '', admin: false, locMgr: false, locAdmins: []};
+    me = {email: 'guest:' + user.uid, name: g.name + '（臨時）', guest: true, pick: !!g.canPick, guestTask: g.taskId, warehouses: [], wh: '', admin: false, locMgr: false, locAdmins: []};
     openTask(g.taskId);
+    // 主管開放／關閉撿貨：馬上換畫面
+    if(S.unsubGuest) S.unsubGuest();
+    S.unsubGuest = api.watchGuest(user.uid, x => {
+      if(!x || !me || !me.guest || me.pick === !!x.canPick) return;
+      me.pick = !!x.canPick; toast(me.pick ? '主管已開放你撿貨，批次多了「待撿貨」' : '撿貨已關閉，批次只做檢查包裝', 5000); if(S.task) render();
+    });
   }catch(e){
     if(e.code === 'permission-denied'){ await api.logout().catch(() => {}); guestStart(code, '這個 QR Code 已經停用，請找現場主管拿新的。'); return; }
     guestStart(code, '加入失敗：' + (e.code || e.message));
   }
 }
 function guestStopped(){
+  if(S.unsubGuest){ S.unsubGuest(); S.unsubGuest = null; }
   if(S.unsub){ S.unsub(); S.unsub = null; }
   S.view = 'login'; S.task = null; setHeader('播種配貨', false);
   $('#app').innerHTML = '<div class="card"><b style="font-size:18px">臨時人員權限已停用</b><p class="muted">這個任務的 QR Code 已經停用或任務已結束，謝謝你的幫忙！如果還要繼續，請找現場主管拿新的 QR Code。</p></div>';
