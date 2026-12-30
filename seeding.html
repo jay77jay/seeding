@@ -237,8 +237,9 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-21-1 撿貨／播種／檢查的勾只有本人能取消（老闆誤把同仁撿好的取消掉）；任務發布者和 Hub 管理員可以代為取消，要先確認，log 記 action:'markUndo'（of／ofName＝原本勾的人）。
      打勾改用 transaction（api.mark）：先查最新紀錄，別人已經勾了就保留對方的，不會蓋掉名字。這只是防誤點，firestore.rules 沒有鎖。
    v2026-12-29-5 資料不齊：order-batcher v2.39 起，orders[]／批次 list 的單可帶 prob（原因）。照常核對包好、放暫存區先不寄；換好新託運單由同仁解除，記在 probOk.<籃號或單序>＝stamp（臨時人員不能按）。
+   v2026-12-30-1 任務自動結束（autoCloseDone）、清單上刪除時，臨時人員 QR Code 也停用；已結束任務留下的舊碼，有人打開清單時補停，停好記 guestOff＝那個碼。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-29-5';
+const SEED_VERSION = '2026-12-30-1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -487,7 +488,7 @@ function demoApi(){
     entries: {e1: {ship: '超商', items: {boxM: 15, boxL: 5, bub: 6}, by: 'x@test', byName: '臨時工', at: Date.now() - 864e5 * 3}, e2: {ship: '宅配', items: {boxXL: 6, boxSA: 2, bubCol: 3}, by: 'x@test', byName: '臨時工', at: Date.now() - 864e5 * 3}}}};
   let packSettings = {registrars: []};
   window.__demoRep = {ship: {vendors: ['家物市', '極勁'], channels: ['7-11', '全家', '蝦皮', '新竹', '黑貓', '未處理', '取消'], data: {家物市: {'7-11': 2}}}, recs: [{cid: 'c3', cname: '家物市', items: [{name: '訂單處理費', qty: 2}]}], sets: {}};
-  window.__demo = {task, rounds, emit, setPref, locDocs, newTask};   // __demo.setPref('me@test', '東門倉') 模擬在 Hub 換倉
+  window.__demo = {task, rounds, invites, emit, setPref, locDocs, newTask};   // __demo.setPref('me@test', '東門倉') 模擬在 Hub 換倉
   return {
     onAuth(cb){ authCb = cb; setTimeout(() => cb(joinDemo ? guestUser : {email:'me@test', displayName:'測試員'}), 0); },
     login(){}, async logout(){ if(joinDemo){ guestUser = null; authCb(null); return; } location.reload(); },
@@ -925,9 +926,16 @@ const sameProjectOpen = t => !t || !t.project ? [] : S.tasks.filter(x => x.id !=
   .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
 /* 完成的任務：完成那天之後自動結束（隱藏）。誰打開清單都會幫忙寫，寫失敗就下次再試 */
 const pastDone = t => !!t.doneDay && t.doneDay < todayTW();
+// 已結束的任務，臨時人員 QR Code 一定要停用（手動結束時沒停成功的、舊版自動結束沒停的，也在這裡補）。停好才記 guestOff，失敗下次再試
+function stopGuestCode(t){
+  const code = t.guestCode; if(!code || t.guestOff === code || S.warned['qr_' + code]) return;
+  S.warned['qr_' + code] = 1;
+  api.setInviteActive(code, false).then(() => api.updateTask(t.id, {guestOff: code})).catch(() => { delete S.warned['qr_' + code]; });
+}
 function autoCloseDone(ts){
   if(me && me.viewer) return;
   ts.forEach(t => {
+    if(t.status === 'closed' || pastDone(t)) stopGuestCode(t);
     if(t.status === 'closed' || !pastDone(t) || S.warned['close_' + t.id]) return;
     S.warned['close_' + t.id] = 1;
     api.updateTask(t.id, {status: 'closed', autoClosedAt: Date.now()}).catch(() => { delete S.warned['close_' + t.id]; });
@@ -960,7 +968,7 @@ function askCleanup(){
     S.cleaning = true; sh.querySelectorAll('button').forEach(b => b.disabled = true);
     try{
       if(dl){ $('#cMsg').textContent = '下載中…'; await downloadStaffStats(t, await api.getRounds(t.id), false); }
-      $('#cMsg').textContent = '刪除中…'; await api.deleteTask(t.id); toast(`已刪除「${t.name}」`);
+      $('#cMsg').textContent = '刪除中…'; if(t.guestCode) await api.setInviteActive(t.guestCode, false).catch(() => {}); await api.deleteTask(t.id); toast(`已刪除「${t.name}」`);
       close();
     }catch(e){ $('#cMsg').textContent = (dl ? '下載或刪除失敗，任務沒有刪除：' : '刪除失敗：') + e.message; sh.querySelectorAll('button').forEach(b => b.disabled = false); S.cleaning = false; }
   };
