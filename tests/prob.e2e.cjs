@@ -44,6 +44,14 @@ async function open(browser, q = '', guest = ''){
   await p.click('[data-pbok]'); await p.waitForTimeout(150); ok('批次換新託運單', await p.evaluate(() => !!__demo.rounds.find(r => r.id === 'b002').probOk[15]) && !await p.locator('.blist li.pb').count());
   const g = await open(browser, '&prob=1&join=DEMO', '小陳'); await g.evaluate(() => { const b = __demo.rounds.find(r => r.id === 'b002'); b.picked = {done: {by: 'me@test', at: 2}}; __demo.emit(); });
   await g.click('[data-b="b002"]'); ok('臨時人員看得到、不能解除', /資料不齊/.test(await g.locator('#probCard').innerText()) && !await g.locator('[data-pbok]').count());
+  ok('臨時人員沒有「全部解除」', !await g.locator('#probAll').count()); await g.evaluate(() => { S.view = 'task'; render(); }); ok('臨時人員任務頁也沒有，直接呼叫也不會動', !await g.locator('#probAll').count() && await g.evaluate(async () => { await probAll(); return !__demo.rounds.some(r => r.probOk); }));
+  // v2026-12-30-6 一次全部解除
+  const a = await open(browser, '&prob=1'), as = []; let yes = false; a.on('dialog', d => { as.push(d.message()); yes ? d.accept() : d.dismiss(); }); await a.getByText('測試任務 1125').click();
+  await a.click('#probAll'); await a.waitForTimeout(200); ok('先問張數，按取消不動', /這 3 包/.test(as[0]) && /3 張託運單都在手上/.test(as[0]) && await a.locator('#probTask').count() === 1, as.join('|'));
+  yes = true; await a.click('#probAll'); await a.waitForTimeout(300);
+  ok('一次解除 3 包（散單＋批次），記是誰', await a.evaluate(() => { const r = __demo.rounds, b = r.find(x => x.id === 'b002').probOk[15]; return r[0].probOk[3].by === 'me@test' && r[0].probOk[12].all === 1 && b.by === 'me@test'; }) && !await a.locator('#probTask,.pill.prob').count()); await shot(a, 'all');
+  await a.click('[data-r="001"]'); await a.click('[data-m="check"]'); ok('檢查頁不再黑色，寫廠商已給', !await a.locator('.cell.prob').count() && /廠商已給託運單/.test(await a.locator('#probCard').innerText()));
+  await a.click('.cell[data-slot="3"]'); await a.click('#pbNo'); await a.waitForTimeout(150); ok('單一籃按錯可以改回', await a.locator('#probBan').count() === 1);
   const o = await open(browser); await o.getByText('測試任務 1125').click(); ok('舊任務（沒有 prob）畫面照舊', !await o.locator('#probTask,.pill.prob').count());
   ok('頁面沒有錯誤', !errs.length, errs.join('|')); await browser.close(); console.log(`\n${pass} 通過、${fail} 失敗`); process.exit(fail ? 1 : 0);
 })().catch(e => { console.log('✗ 中斷', e); process.exit(1); });

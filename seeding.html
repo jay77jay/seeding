@@ -260,7 +260,7 @@ body.gdMin main{padding-bottom:90px}
      Excel 多「播種明細」「每人每日」「說明」；同名的臨時人員合併成一列（重新報到會換帳號）。
    v2026-12-30-5 右上角「怎麼做」照情況帶路（GUIDES）：只指位置，不代按、不寫資料；改按鈕或流程時要一起改。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-30-5';
+const SEED_VERSION = '2026-12-30-6';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -703,7 +703,7 @@ function probCard(r){
   return `<div class="card prob" id="probCard">${xs.length ? `<b>⚠ 要拿出來的 ${xs.length} 包（資料不齊，先不要寄）</b><div class="muted">照常包好、貼上託運單，放暫存區。交給物流前請逐一點名。</div>
     ${xs.map(o => `<div class="item" ${isBatch(r) ? 'style="margin-top:6px;cursor:default"' : `data-cs="${o.slot}" style="margin-top:6px"`}><div class="main"><div class="t">${isBatch(r) ? '' : `${o.slot} 號籃・`}單序 ${esc(o.seq)}${nmD(o.name)}</div><div class="s">${esc(o.prob)}</div></div>
       ${isBatch(r) && !me.guest && !me.viewer ? `<button class="btn ghost small" data-pbok="${esc(o.seq)}" style="flex:none">已換新託運單</button>` : ''}</div>`).join('')}` : ''}
-    ${ok.map(o => { const k = isBatch(r) ? o.seq : o.slot, v = probOk(r, k); return `<div class="muted" style="margin-top:6px">✓ 單序 ${esc(o.seq)}${nmD(o.name)} 已換新託運單（${esc(v.byName || v.by)} ${fmtTime(v.at)}）${isBatch(r) && !me.guest && !me.viewer ? ` <button class="btn ghost small" data-pbno="${esc(k)}">按錯了</button>` : ''}</div>`; }).join('')}</div>`;
+    ${ok.map(o => { const k = isBatch(r) ? o.seq : o.slot, v = probOk(r, k); return `<div class="muted" style="margin-top:6px">✓ 單序 ${esc(o.seq)}${nmD(o.name)} ${v.all ? '廠商已給託運單' : '已換新託運單'}（${esc(v.byName || v.by)} ${fmtTime(v.at)}）${isBatch(r) && !me.guest && !me.viewer ? ` <button class="btn ghost small" data-pbno="${esc(k)}">按錯了</button>` : ''}</div>`; }).join('')}</div>`;
 }
 async function setProbOk(r, key, o, on){
   if(!confirm(on ? `單序 ${o.seq} 已經貼上新的託運單、可以寄了？` : `單序 ${o.seq} 還沒換新託運單，改回「先不要寄」？`)) return;
@@ -712,6 +712,18 @@ async function setProbOk(r, key, o, on){
     api.addLog(S.taskId, {action: on ? 'probOk' : 'probUndo', ...(isBatch(r) ? {batch: r.code} : {round: r.no, slot: o.slot}), seq: o.seq, orderId: o.id}).catch(() => {});
     toast(on ? `單序 ${o.seq} 可以寄了` : `單序 ${o.seq} 改回先不要寄`);
   }catch(e){ toast('儲存失敗：' + e.message, 4000); }
+}
+/* v2026-12-30-6 託運單廠商已經給了、沒有經過阿空，被標成資料不齊：同仁一次全部解除。每波（批）寫一次 */
+async function probAll(){
+  const L = [...S.rounds, ...S.batches].map(r => [r, probsOf(r)]).filter(x => x[1].length), seqs = L.flatMap(x => x[1].map(o => o.seq)), n = seqs.length, tid = S.taskId;
+  if(!n || me.guest || me.viewer) return;
+  if(!confirm(`這 ${n} 包的託運單，廠商都給了嗎？\n單序 ${seqs.slice(0, 30).join('、')}${n > 30 ? '…' : ''}\n\n請先確認 ${n} 張託運單都在手上。按確定後全部可以寄，不用放暫存區。`)) return;
+  const b = $('#probAll'); if(b) b.disabled = true; let ok = 0;
+  try{
+    for(const [r, os] of L){ const p = {}; os.forEach(o => { p[`probOk.${isBatch(r) ? o.seq : o.slot}`] = {...stamp(), all: 1}; }); await api.updateRound(tid, r.id, p); ok += os.length; }
+    toast(`${n} 包都可以寄了`);
+  }catch(e){ toast(`只解除了 ${ok} 包，還有 ${n - ok} 包沒有存到，請再按一次：${e.message}`, 6000); render(); }
+  if(ok) api.addLog(tid, {action: 'probOkAll', n: ok, seqs: seqs.slice(0, ok).slice(0, 200)}).catch(() => {});
 }
 function bindProb(app, r){
   const at = k => bList(r).find(o => String(o.seq) === k);
@@ -1188,7 +1200,7 @@ function renderTask(app){
         : `<div class="stages">${[['撿貨', pkn, pkt], ['播種', put, tot], ['檢查', ck, ckt]].map(([l, a, b]) =>
         `<span>${l}</span><div class="bar"><i style="width:${b ? a / b * 100 : 0}%${l === '檢查' ? ';background:var(--steel)' : ''}"></i></div><span class="n">${b ? Math.round(a / b * 100) : 0}%</span>`).join('')}</div>`}</div>
     ${stashCard(t)}
-    ${(n => n ? `<div class="banner prob" id="probTask" style="margin:0 0 10px;font-size:16px">⚠ 這個任務有 ${n} 包資料不齊，包好先放暫存區，不要寄</div>` : '')([...S.rounds, ...S.batches].reduce((a, r) => a + probsOf(r).length, 0))}
+    ${(n => n ? `<div class="banner prob" id="probTask" style="margin:0 0 10px;font-size:16px">⚠ 這個任務有 ${n} 包資料不齊，包好先放暫存區，不要寄${me.guest || me.viewer ? '' : '<br><button class="btn ghost small" id="probAll" style="margin-top:8px">廠商已給託運單，全部解除</button>'}</div>` : '')([...S.rounds, ...S.batches].reduce((a, r) => a + probsOf(r).length, 0))}
     ${me.guest ? '' : packTaskBtn()}
     ${tab === 'batch' ? batchOverview() : big ? bigOverview(t) : `<div class="list">${S.rounds.map(waveCard).join('')}</div>`}`;
   if(tab !== 'batch' && big) bindBig(app, focusQ);
@@ -1196,6 +1208,7 @@ function renderTask(app){
   app.querySelectorAll('[data-b]').forEach(el => el.onclick = () => openBatch(el.dataset.b));
   app.querySelectorAll('[data-bf]').forEach(el => el.onclick = () => { S.bf[t.id] = el.dataset.bf; render(); });
   app.querySelectorAll('[data-tt]').forEach(el => el.onclick = () => { S.ttab[t.id] = el.dataset.tt; render(); window.scrollTo(0, 0); });
+  const pa = $('#probAll'); if(pa) pa.onclick = probAll;
   if(!me.guest) $('#taskMore').onclick = () => taskMenu(t);
   const pb = $('#packBtn'); if(pb) pb.onclick = () => openPackOfTask();
   const px = $('#packRemindX'); if(px) px.onclick = e => { e.stopPropagation(); try{ localStorage.setItem('seedPackRemind_' + t.id, '1'); }catch(err){} render(); };
@@ -1921,7 +1934,7 @@ function renderCheck(app, r){
         + (multi ? `<span class="q multi ${ck ? 'ok' : ''}">×<b>${esc(it.qty)}</b>${ck && ck.qty ? `<span class="qby">已數 ${esc(ck.byName || ck.by)}</span>` : ''}</span>` : `<span class="q">×${esc(it.qty)}</span>`) + `</li>`; }).join('')}</ul>
     ` + nav.html
     + `<div style="margin-top:12px">${x ? '<button class="btn" id="solve">問題已處理（選處理方式）</button>' : so === 'hold' || so === 'pass' || so === 'void' ? `<button class="btn" id="reship">改成照常出貨（回去核對）</button><button class="btn danger" id="issue" style="margin-top:8px">又有新問題</button>` : '<button class="btn danger" id="issue">有問題</button>'}
-      ${o.prob && !b.cancel && !me.guest && !me.viewer ? probOpen(r, o) ? '<button class="btn ghost" id="pbOk" style="margin-top:8px">已換新託運單，可以寄了</button>' : `<p class="muted">✓ 資料不齊已處理：${esc(whoOf(probOk(r, o.slot)))} ${fmtTime(probOk(r, o.slot).at)} 換了新託運單 <button class="btn ghost small" id="pbNo">按錯了</button></p>` : ''}</div>`;
+      ${o.prob && !b.cancel && !me.guest && !me.viewer ? probOpen(r, o) ? '<button class="btn ghost" id="pbOk" style="margin-top:8px">已換新託運單，可以寄了</button>' : `<p class="muted">✓ 資料不齊已處理：${esc(whoOf(probOk(r, o.slot)))} ${fmtTime(probOk(r, o.slot).at)} ${probOk(r, o.slot).all ? '確認廠商已給託運單' : '換了新託運單'} <button class="btn ghost small" id="pbNo">按錯了</button></p>` : ''}</div>`;
   const pbY = $('#pbOk'), pbN = $('#pbNo'); if(pbY) pbY.onclick = () => setProbOk(r, o.slot, o, true); if(pbN) pbN.onclick = () => setProbOk(r, o.slot, o, false);
   const setChecked = (key, on, extra = {}) => {
     const tid = S.taskId;
@@ -3190,7 +3203,7 @@ const GUIDES = [
   {id:'prob', t:'⬛ 黑色「資料不齊」的包裹', d:'包好，但是先不要寄', s:[
     ['r-check', '#probCard,.cell.prob,.grid', '黑色的籃子＝客人資料不齊。<b>照常核對、照常包好</b>，貼上託運單。'],
     ['r-check', '#probCard,.grid', '包好放<b>暫存區</b>，不要跟其他包裹一起交給物流。交貨前照這份名單點一次。沒有名單＝這一波沒有。'],
-    ['basket', '#pbOk,#probBan,.lines', '新託運單來了，貼上去蓋住舊的，由<b>同仁</b>打開這一籃按「已換新託運單，可以寄了」。']]},
+    ['basket', '#pbOk,#probBan,.lines', '新託運單來了，貼上去蓋住舊的，由<b>同仁</b>打開這一籃按「已換新託運單，可以寄了」。如果是<b>廠商早就給了託運單</b>，同仁回到任務頁按「廠商已給託運單，全部解除」。']]},
   {id:'cancel', who:'staff', t:'🛑 客人取消、或要先出', d:'標記取消、標記優先', s:[
     ['task', '#flagBtn', '按「<b>異動</b>」，輸入訂單編號、姓名或單序。'],
     ['task', '#flagBtn', '選「<b>取消</b>」或「<b>優先</b>」，大家的畫面都會馬上看到。這裡取消後，<b>SG 也要自己去取消</b>。'],
