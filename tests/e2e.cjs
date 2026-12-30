@@ -78,7 +78,7 @@ const noHScroll = page => page.evaluate(() => document.documentElement.scrollWid
   await page.locator('[data-k]').first().click();
   await page.click('#own');
   await page.waitForTimeout(50);
-  ok('我負責', (await page.locator('#own').textContent()) === '取消負責');
+  ok('我負責', (await page.locator('#own').textContent()) === '取消開始');
   const needCells = page.locator('.cell.need[data-slot]');
   const nNeed = await needCells.count();
   for(let i = 0; i < nNeed; i++){ await page.locator('.cell.need[data-slot]').first().click(); await page.waitForTimeout(20); }
@@ -171,7 +171,7 @@ const noHScroll = page => page.evaluate(() => document.documentElement.scrollWid
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#staffXls')]);
   const p1 = path.join(require('os').tmpdir(), 'seed_staff.xlsx'); await dl.saveAs(p1);
   const wb = XLSX.readFile(p1);
-  ok('人員統計 Excel 三個分頁', wb.SheetNames.join() === '人員統計,籃子明細,撿貨明細', wb.SheetNames.join());
+  ok('人員統計 Excel 分頁', wb.SheetNames.join() === '人員統計,批次,每人每日,播種明細,籃子明細,撿貨明細,說明', wb.SheetNames.join());
   const ppl = XLSX.utils.sheet_to_json(wb.Sheets['人員統計'], {header: 1});
   console.log('   人員統計：', JSON.stringify(ppl.slice(0, 3)));
   ok('人員統計有測試員且檢查 ≥1 籃', ppl.some(r => r[0] === '測試員' && r[5] >= 1));
@@ -185,7 +185,7 @@ const noHScroll = page => page.evaluate(() => document.documentElement.scrollWid
   await page.click('#qrClose');
 
   // 全部完成：把 2 波的 placed/checked 都填滿（直接改示範資料）
-  await page.evaluate(() => { const {rounds, emit} = window.__demo; rounds.forEach(r => { r.flags = {}; r.issues = {}; r.orders.forEach(o => o.items.forEach(it => { const v = {by: 'me@test', byName: '測試員', at: Date.now()}; r.placed[`${o.slot}_${it.k}`] = v; r.checked[`${o.slot}_${it.k}`] = v; })); }); emit(); });
+  await page.evaluate(() => { const {rounds, emit} = window.__demo; rounds.forEach(r => { r.flags = {}; r.issues = {}; if(r.kind === 'batch'){ r.checked = {done: {by: 'me@test', byName: '測試員', at: Date.now()}}; return; } r.orders.forEach(o => o.items.forEach(it => { const v = {by: 'me@test', byName: '測試員', at: Date.now()}; r.placed[`${o.slot}_${it.k}`] = v; r.checked[`${o.slot}_${it.k}`] = v; })); }); emit(); });
   await page.waitForTimeout(100);
   ok('全部檢查完 → 顯示完成 banner', (await page.getByText('這個任務全部檢查完成').count()) === 1);
   ok('全部檢查完 → 寫入 doneDay', await page.evaluate(() => !!window.__demo.task.doneDay));
