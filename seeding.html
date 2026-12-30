@@ -172,6 +172,21 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
 .seg button:disabled{opacity:.4}
 .cell .shp{position:absolute;top:2px;right:4px;font-size:10px;font-weight:900;color:var(--steel);background:#fff;border-radius:4px;padding:0 3px;line-height:1.4}
 .shipbig{display:inline-block;background:var(--ink);color:#fff;border-radius:6px;padding:0 8px;font-weight:900}
+/* v2026-12-30-5 照情況帶路 */
+#gdBtn{flex:none;background:var(--tape);border-color:var(--tape);color:var(--tape-ink);font-weight:700;white-space:nowrap}
+#backBtn,#flagBtn{flex:none;white-space:nowrap}
+@media (max-width:520px){header:has(#backBtn:not([hidden])) #ver{display:none}}
+#gdBar{position:fixed;left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));max-width:704px;margin:0 auto;background:#fff;border:3px solid var(--steel);border-radius:14px;box-shadow:0 6px 24px rgba(0,0,0,.35);padding:10px 12px;z-index:40;font-size:16px;line-height:1.55}
+#gdBar .t{display:flex;align-items:center;gap:8px;font-weight:700}
+#gdBar .t>span{flex:1;min-width:0}
+#gdBar .go{background:#fff8d6;border:2px solid var(--tape);border-radius:8px;padding:4px 10px;margin:4px 0;font-weight:700}
+#gdBar .r{display:flex;gap:8px;margin-top:8px}
+#gdBar .r .btn{flex:1;padding:10px 6px;font-size:16px}
+#gdBar .r .btn:disabled{opacity:.4}
+#gdBar .mini{flex:none;border:1px solid var(--line);background:#fff;border-radius:8px;min-width:44px;min-height:40px;padding:0 10px;font-size:14px;cursor:pointer}
+.gdOn{outline:4px solid #e0a800!important;outline-offset:2px;scroll-margin:190px 0 240px}
+body.gdPad main{padding-bottom:270px}
+body.gdMin main{padding-bottom:90px}
 </style>
 </head>
 <body>
@@ -180,6 +195,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
   <button id="backBtn" hidden aria-label="返回">‹ 返回</button>
   <h1 id="title">播種配貨</h1>
   <span id="ver"></span>
+  <button id="gdBtn" aria-label="不知道怎麼做？一步一步帶你">❓ 怎麼做</button>
   <button id="flagBtn" hidden>異動</button>
 </header>
 <main id="app"></main>
@@ -242,8 +258,9 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
    v2026-12-30-3 發布者／管理員可以在「臨時人員 QR Code」對個別臨時人員開放批次撿貨（seeding_guests.canPick → me.pick，即時生效；以任務為單位）。仍不能按已處理、標取消、動別人的撿貨紀錄（規則也擋）。
    v2026-12-30-4 播種時間：按「開始播種」記在 owners.<商品>.at，每格打勾時間本來就在 placed.*.at；開始／結束都用這些推算，不多存欄位，所以舊任務也算得出來（prodTime）。
      Excel 多「播種明細」「每人每日」「說明」；同名的臨時人員合併成一列（重新報到會換帳號）。
+   v2026-12-30-5 右上角「怎麼做」照情況帶路（GUIDES）：只指位置，不代按、不寫資料；改按鈕或流程時要一起改。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-30-4';
+const SEED_VERSION = '2026-12-30-5';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -3119,6 +3136,132 @@ function newTaskAlert(ts){
   toast(`🔔 新播種任務：${fresh.map(t => t.name).join('、')}`, 6000);
   flashTitle('🔔 新播種任務');
 }
+
+/* ================= v2026-12-30-5 照情況帶路 =================
+   播種頁是一層一層點進去的（任務 → 波 → 商品／籃子），所以不幫使用者跳畫面：
+   每一步寫「要在哪個畫面」，人不在那裡就先框「下一個要點的地方」，到了自動換成那一步的位置。不代按、不寫資料。
+   s 每一步＝[畫面, CSS 位置（逗號＝備援，照順序找）, 說明]；畫面代號見 gdAt()。改按鈕或流程時要一起改（tests/guide.e2e.cjs 會檢查指不指得到）。
+   who：staff＝只有同仁看得到、guest＝只有臨時人員、pick＝可以撿批次的人 */
+const GUIDES = [
+  {id:'start', who:'staff', t:'👋 第一次用，從哪裡開始', d:'選倉庫、找到要做的任務', s:[
+    ['tasks', '#swWh,#app .card', '先看上面的<b>倉庫</b>對不對。不對就按「切換」，不然看不到你們倉的任務。'],
+    ['tasks', '#pushBell', '打開通知，<b>有新任務手機會響</b>。每支手機都要自己開一次。'],
+    ['tasks', '.item[data-id]:not(.done),.item[data-id]', '這裡是現在要做的任務，<b>點進去就加入</b>，不用另外報名。'],
+    ['task', '[data-tt],.stages', '<b>散單</b>＝每單內容不同，用籃子分。<b>批次</b>＝每單都一樣，直接包。兩種都有時，在這裡切換。'],
+    ['task', '.stages', '散單照「<b>撿貨 → 播種 → 檢查</b>」的順序做。要看其中一項怎麼做，按下面的「換一個」。']]},
+  {id:'gstart', who:'guest', t:'👋 第一次用，從哪裡開始', d:'先看這次要做哪一種', s:[
+    ['task', '[data-tt],.stages', '<b>散單</b>＝每單內容不同，用籃子分。<b>批次</b>＝每單都一樣，直接包。不確定做哪一種，先問現場同仁。'],
+    ['task', '.stages', '散單照「<b>撿貨 → 播種 → 檢查</b>」的順序做。要看其中一項怎麼做，按下面的「換一個」。']]},
+  {id:'pick', t:'🛒 撿貨（散單）', d:'把這一波要的商品拿齊', s:[
+    ['r-pick', '.lines [data-pi]:not(.put),.lines', '照 📍 位置去拿，<b>右邊的數字就是要拿幾件</b>。拿齊一種，點一下打勾。'],
+    ['r-pick', '.lines', '貨不夠也沒關係，<b>有多少先拿多少</b>，後面「檢查」時再回報缺件。勾錯了，再點一次取消。'],
+    ['r-pick', '[data-lf],.lines', '貨不在寫的位置，按「<b>位置不對</b>」改掉，下一個人就不會白跑。'],
+    ['r-pick', '[data-m="item"]', '全部打勾之後，按「<b>播種・商品</b>」接著放籃子。']]},
+  {id:'put', t:'🧺 播種（把商品放進籃子）', d:'一個人負責一種商品', s:[
+    ['r-item', '.item[data-k]:not(.done),.item[data-k]', '<b>點一種商品進去</b>。有寫別人名字的，代表那個人正在放，先選別種。'],
+    ['item', '#own,#ptime', '先按「<b>開始播種</b>」再放，才會記到你的時間。'],
+    ['item', '.cell.need,.grid', '<b>黃色格子＝要放</b>，×2 就是放 2 件，角落的小數字是籃號。放好點一下，變綠色。寫「取消」的不要放。'],
+    ['item', '#nextItem,#toList', '黃色都沒了，按「<b>下一個商品</b>」繼續。還沒放完不會出現這個按鈕。'],
+    ['r-item', '[data-m="check"]', '全部商品都放完，把<b>託運單照籃號放進籃子</b>，再按「檢查」。']]},
+  {id:'check', t:'🔎 檢查籃子、包裝', d:'一籃一籃核對，對了才包', s:[
+    ['r-check', '.cell.todo,.cell.need,.grid', '點一個<b>灰色</b>的籃子。灰色＝還沒檢查，綠色＝可以包裝，紅色＝有問題，黑色＝先不要寄。'],
+    ['basket', '.who', '看託運單和畫面是不是<b>同一個人</b>：姓名、單序、電話末三碼。'],
+    ['basket', '.lines', '籃子裡的商品對一項、<b>點一下劃掉</b>。橘色框的是 2 件以上，一定要數。'],
+    ['basket', '#issue,#solve', '少了、多了、放錯，按「<b>有問題</b>」，這一籃先不要包。'],
+    ['basket', '#next', '都對了就可以包裝。按這裡換下一籃。']]},
+  {id:'find', t:'❓ 不知道這籃是誰的', d:'託運單對不到籃子、籃號不見了', s:[
+    ['r-check', '#findBtn', '按「<b>找籃子</b>」，輸入託運單上的姓名、單序或末三碼。'],
+    ['r-check', '#findBtn', '沒有託運單的話，改成<b>點選籃子裡看到的商品</b>，會列出可能是哪幾籃。找不到就換成「整個任務」。']]},
+  {id:'issue', t:'⚠ 少件、多件、放錯', d:'回報問題、補好之後怎麼做', s:[
+    ['basket', '#issue,#solve', '在那一籃按「<b>有問題</b>」，選缺件、多件或放錯，寫一下少什麼。這籃會變紅色。'],
+    ['r-check', '.item[data-cs],.cell.issue,.grid', '有問題的籃子都列在這裡。<b>還沒處理好之前不要包</b>。'],
+    ['basket', '#solve,#issue', '補好了，打開那一籃按「<b>問題已處理</b>」選「補好了，照常出貨」。不能出的選其他項，要寫原因。'],
+    ['basket', '.lines', '再把商品<b>重新核對完</b>，變綠色才可以包。']]},
+  {id:'bpick', who:'pick', t:'📦 批次：撿貨', d:'撿好交給包裝的人', s:[
+    ['batch', '#pStart,#pickCard', '按「<b>我來撿這批</b>」。如果撿貨和包裝都是你一個人做，按下面那個「都我做」。'],
+    ['batch', '#app .card .lines:last-of-type', '照「<b>本批揀貨量</b>」把整批的貨一次拿齊。'],
+    ['batch', '#pDone,#pickCard', '拿齊了按「<b>撿好了，交給包裝</b>」，順便寫貨放在哪裡，包的人才找得到。'],
+    ['batch', '#bAll,#packCard', '貨不夠，按「<b>回報整批問題</b>」寫缺幾份。']]},
+  {id:'bpack', t:'🎁 批次：檢查包裝', d:'照單序一單一單包', s:[
+    ['batch', '#bStart,#packWait,#packCard', '按「<b>我來檢查包裝</b>」。沒有這個按鈕、寫「貨還沒撿好」的，先包別批。'],
+    ['batch', '#blist', '<b>照單序往下包</b>。黃色＝有備註或贈品，要看清楚。哪一單有問題，就點那一單回報。'],
+    ['batch', '#bCp,#packCard', '還沒包完要換人或明天再做，按「<b>記錄斷點</b>」寫做到第幾單。'],
+    ['batch', '#bDone,#packBlock,#packCard', '整批都包完了，按「<b>包裝完成</b>」。']]},
+  {id:'prob', t:'⬛ 黑色「資料不齊」的包裹', d:'包好，但是先不要寄', s:[
+    ['r-check', '#probCard,.cell.prob,.grid', '黑色的籃子＝客人資料不齊。<b>照常核對、照常包好</b>，貼上託運單。'],
+    ['r-check', '#probCard,.grid', '包好放<b>暫存區</b>，不要跟其他包裹一起交給物流。交貨前照這份名單點一次。沒有名單＝這一波沒有。'],
+    ['basket', '#pbOk,#probBan,.lines', '新託運單來了，貼上去蓋住舊的，由<b>同仁</b>打開這一籃按「已換新託運單，可以寄了」。']]},
+  {id:'cancel', who:'staff', t:'🛑 客人取消、或要先出', d:'標記取消、標記優先', s:[
+    ['task', '#flagBtn', '按「<b>異動</b>」，輸入訂單編號、姓名或單序。'],
+    ['task', '#flagBtn', '選「<b>取消</b>」或「<b>優先</b>」，大家的畫面都會馬上看到。這裡取消後，<b>SG 也要自己去取消</b>。'],
+    ['task', '#flagBtn', '已經放進籃子的，要<b>把商品拿出來放回架上</b>。批次的單不在這裡找：打開那一批，點那一單選「取消」。']]},
+  {id:'guest', who:'staff', t:'👷 讓臨時人員加入', d:'用 QR Code，不用帳號', s:[
+    ['task', '#taskMore', '按「⋯」→「<b>臨時人員 QR Code</b>」。只有發布任務的人和管理員看得到這一項。'],
+    ['task', '#taskMore', '讓對方用自己的手機<b>掃描、輸入姓名</b>就能用。批次預設只能包裝，要讓他撿貨，在名單上按「開放撿貨」。']]},
+  {id:'end', who:'staff', t:'✅ 全部做完了', d:'填包材、下載統計', s:[
+    ['task', '#packBtn', '按「<b>包材紀錄</b>」。整批做完再填就好，可以分好幾次存。'],
+    ['pack', '#packForm .card,#packForm', '選物流 → 選包材 → 填數量按「加入」→ 按「<b>儲存這筆</b>」。有做貼標、品檢的，用「搜尋工序」加進去。'],
+    ['task', '#taskMore', '要看每個人做多少，按「⋯」→「<b>下載人員統計 Excel</b>」。任務刪掉之後就沒有了。'],
+    ['task', '.stages', '任務不用自己結束。全部檢查完，<b>明天會自動收起來</b>。']]},
+];
+let GD = null, gdSeen = '';
+const gdFor = g => !g.who || (g.who === 'guest' ? !!me.guest : g.who === 'pick' ? !noPick() : !me.guest);
+/* 現在在哪個畫面：tasks、task、r-pick／r-item／r-slot／r-check（一波裡的四個分頁）、item（一種商品）、slot（播種・籃子點進去）、basket（檢查一籃）、batch（一批）、pack… */
+const gdAt = () => S.view === 'round' ? 'r-' + S.mode : S.view === 'check' ? 'basket' : S.view;
+/* 不在那個畫面時，下一個要點哪裡 */
+function gdRoute(to){
+  const at = gdAt(), back = ['#backBtn', '先按左上角「返回」'];
+  if(at === to || (to === 'task' && at === 'task')) return null;
+  if(at === 'tasks') return ['.item[data-id]:not(.done),.item[data-id]', '先點一個任務進去'];
+  if(to === 'tasks' || to === 'task') return back;
+  if(at === 'task'){
+    if(to === 'pack') return ['#packBtn', '先點「包材紀錄」'];
+    const has = to === 'batch' ? S.batches.length : S.rounds.length, sw = document.querySelector(`[data-tt="${to === 'batch' ? 'batch' : 'loose'}"]:not(.on)`);
+    if(!has) return ['', to === 'batch' ? '這個任務沒有批次，都是散單' : '這個任務沒有散單，都是批次'];
+    if(sw) return [`[data-tt="${sw.dataset.tt}"]`, `先切到「${to === 'batch' ? '批次' : '散單'}」`];
+    if(to === 'batch' && !document.querySelector('.item[data-b]')) return ['', bFilter() === 'all' ? '現在沒有批次' : bFilter() === 'pack' ? '現在沒有可以包的批次，等同仁撿好會自動出現' : '這個分類沒有批次，點上面別的分類看看'];
+    return to === 'batch' ? ['.item[data-b]:not(.done),.item[data-b]', '點一批進去'] : ['#nextWave,.item[data-r]:not(.done),.item[data-r]', '點一波進去'];
+  }
+  if(to === 'batch' || to === 'pack' || !at.startsWith('r-')) return back;
+  const m = to === 'item' ? 'item' : to === 'basket' ? 'check' : to.slice(2);
+  if(S.mode !== m) return [`[data-m="${m}"]`, `按上面的「${{pick: '撿貨', item: '播種・商品', check: '檢查'}[m]}」`];
+  return to === 'item' ? ['.item[data-k]:not(.done),.item[data-k]', '點一種商品進去'] : ['.item[data-cs],.cell.todo,.cell.need,.cell.prob,.cell[data-slot]', '點一個籃子進去'];
+}
+const gdFind = sel => { for(const q of sel ? sel.split(',') : []){ const el = [...document.querySelectorAll(q)].find(x => x.getClientRects().length); if(el) return el; } return null; };
+const gdOff = () => document.querySelectorAll('.gdOn').forEach(x => x.classList.remove('gdOn'));
+function gdEnd(){ GD = null; gdOff(); const b = $('#gdBar'); if(b) b.remove(); document.body.classList.remove('gdPad', 'gdMin'); }
+function gdShow(){
+  if(!GD) return; if(!me || S.view === 'login' || !gdFor(GD.g)) return gdEnd();   // 登出、換身分
+  const {g, i} = GD, [to, sel, txt] = g.s[i], go = gdRoute(to), el = gdFind(go ? go[0] : sel), key = [g.id, i, gdAt(), S.taskId, go && go[0]].join();
+  let b = $('#gdBar'); if(!b){ b = document.createElement('div'); b.id = 'gdBar'; b.setAttribute('role', 'status'); document.body.appendChild(b); b.onclick = gdTap; }
+  document.body.classList.toggle('gdMin', !!GD.min); document.body.classList.toggle('gdPad', !GD.min);
+  const html = `<div class="t"><span>${g.t}　<span class="muted" style="white-space:nowrap">${i + 1}／${g.s.length}</span></span><button class="mini" data-gd="min">${GD.min ? '打開' : '縮小'}</button><button class="mini" data-gd="x" aria-label="關閉導引">✕</button></div>`
+    + (GD.min ? '' : `${go ? `<div class="go">👉 ${go[1]}</div>` : ''}<div>${txt}</div>${!go && !el ? '<div class="muted">現在畫面上沒有這個，先看說明就好。</div>' : ''}
+      <div class="r"><button class="btn ghost" data-gd="-1" ${i ? '' : 'disabled'}>上一步</button><button class="btn ghost" data-gd="m">換一個</button><button class="btn" data-gd="1">${i === g.s.length - 1 ? '完成' : '下一步'}</button></div>`);
+  if(b._h !== html){ b._h = html; b.innerHTML = html; }
+  document.querySelectorAll('.gdOn').forEach(x => { if(x !== el) x.classList.remove('gdOn'); });
+  if(el){ el.classList.add('gdOn'); const R = el.getBoundingClientRect(), top = el.closest('header,.sticky') ? 0 : 60;
+    // 換步驟或換畫面才捲；別人更新資料造成的重畫不捲，免得打斷正在做的事
+    if(gdSeen !== key && !GD.min && (R.top < top || Math.min(R.bottom, R.top + 80) > b.getBoundingClientRect().top)) el.scrollIntoView({block: R.height > innerHeight / 3 ? 'start' : 'center'}); }
+  gdSeen = key;
+}
+function gdTap(e){
+  const t = e.target.closest('[data-gd]'); if(!t || !GD) return; const v = t.dataset.gd;
+  if(v === 'x') return gdEnd(); if(v === 'm') return gdMenu(); if(v === 'min'){ GD.min = !GD.min; return gdShow(); }
+  GD.i += +v; if(GD.i >= GD.g.s.length) return gdEnd(); gdShow();
+}
+function gdMenu(){
+  const m = $('#modal'), sh = $('#sheet'); m.hidden = false;
+  const L = me ? GUIDES.filter(gdFor) : [];
+  sh.innerHTML = `<div class="row" style="margin-bottom:4px"><b style="font-size:18px">你現在要做什麼？</b><button class="btn ghost small" id="mClose" style="flex:none">關閉</button></div>`
+    + (L.length ? `<p class="muted" style="margin:0">選一個，會一步一步帶你。只會指給你看，不會幫你按。</p>${L.map(g => `<button class="opt" data-gdid="${g.id}"><b>${g.t}</b><span>${g.d}</span></button>`).join('')}`
+      : `<p><b>同仁</b>：用公司的 Google 帳號登入。從 LINE 打開的，要先按「…」選「用 Safari／Chrome 開啟」，不然登不進去。</p><p><b>臨時人員</b>：不用帳號，請現場同仁給你掃 QR Code。</p><p>登入後再按一次「怎麼做」，會一步一步帶你。</p>`)
+    + `<p class="muted" style="text-align:center;margin:12px 0 0">版本 v${SEED_VERSION}</p>`;
+  $('#mClose').onclick = () => { m.hidden = true; }; sh.scrollTop = 0;
+  sh.querySelectorAll('[data-gdid]').forEach(x => x.onclick = () => { m.hidden = true; GD = {g: GUIDES.find(g => g.id === x.dataset.gdid), i: 0, min: false}; gdSeen = ''; gdShow(); });
+}
+$('#gdBtn').onclick = gdMenu;
+new MutationObserver(() => { if(GD) gdShow(); }).observe($('#app'), {childList: true, subtree: true});   // 畫面重畫、換頁後重新框
 
 /* ================= 啟動 ================= */
 const syncNet = () => $('#net').hidden = navigator.onLine;
