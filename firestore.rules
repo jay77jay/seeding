@@ -216,16 +216,17 @@ service cloud.firestore {
         && (!ch.hasAny(['picked']) || guestPickOk())
         && (!ch.hasAny(['issues']) || guestIssueOk());
     }
-    // 開放撿貨的人：只能寫自己的、不能蓋掉或取消別人的撿貨紀錄；貨放哪裡（place）可以改
+    // 開放撿貨的人：只能寫自己的、不能蓋掉或取消別人的撿貨紀錄；貨放哪裡（place）可以改；一起撿／接手（hp_自己的uid）只能寫自己那個（2026-12-31）
     function guestPickOk() {
       let was = resource.data.get('picked', {});
       let now = request.resource.data.get('picked', {});
       let ch = now.diff(was).affectedKeys();
       return get(guestPath()).data.get('canPick', false) == true
-        && ch.hasOnly(['start', 'done', 'open', 'place'])
+        && ch.hasOnly(['start', 'done', 'open', 'place', 'hp_' + request.auth.uid])
         && (!ch.hasAny(['start']) || minePick(was, now, 'start'))
         && (!ch.hasAny(['done']) || minePick(was, now, 'done'))
         && (!ch.hasAny(['open']) || minePick(was, now, 'open'))
+        && (!ch.hasAny(['hp_' + request.auth.uid]) || minePick(was, now, 'hp_' + request.auth.uid))
         && (!('place' in now) || !ch.hasAny(['place']) || now.place.by == 'guest:' + request.auth.uid);
     }
     function minePick(was, now, k) {

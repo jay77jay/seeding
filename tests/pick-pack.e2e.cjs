@@ -51,7 +51,7 @@ async function open(browser, q = '', guest = ''){
     await p.evaluate(() => __demo.emit()); ok('內頁顯示小華包裝中', /小華/.test(await text(p, '#packCard')));
     // 多人分段包，最後由別人按完成 → 每單算給實際包的人
     await set(p, 'b003', {placed: {cp_1: by('小華', {from: 21, to: 24, n: 4})}});
-    await p.click('#bDone'); await wait(p); ok('包裝完成', /測試員 .* 完成/.test(await text(p, '#packCard')));
+    await p.click('#bDone'); ok('按完成的人沒有紀錄：先問從哪一單開始（v2026-12-31-1）', await p.locator('#finMe').isVisible()); await p.fill('#finFrom', '25'); await p.click('#finMe'); await p.locator('#finNo').waitFor(); await p.click('#finOk'); await wait(p); ok('包裝完成', /測試員 .* 完成/.test(await text(p, '#packCard')));
     await p.click('#backBtn'); await p.click('[data-bf="all"]');
     // 撿貨包裝同一人
     await p.evaluate(() => { const b = __demo.rounds.find(r => r.id === 'b002'); b.placed = {}; b.picked = {}; __demo.emit(); });
