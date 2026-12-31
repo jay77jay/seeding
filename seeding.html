@@ -272,7 +272,7 @@ body.gdMin main{padding-bottom:90px}
    v2026-12-31-2 裝箱（現場領取每 N 單一箱）：任務 boxing、boxSeal，見「裝箱」段落。
    v2026-12-31-3 剩餘批次改散單播種（一面 25 籃＝一箱）：批次 moved、波次 scatter／ready，見「剩餘批次改散單播種」段落。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-31-5';
+const SEED_VERSION = '2026-12-31-6';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -2052,6 +2052,7 @@ function bigOverview(t){
   const ws = S.rounds.map(r => ({r, w: waveState(r)}));
   const act = ws.filter(x => x.w.key !== 'todo' && x.w.key !== 'done'), todo = ws.filter(x => x.w.key === 'todo'), done = ws.filter(x => x.w.key === 'done');
   let nb = 0, nd = 0; S.rounds.forEach(r => { const c = checkStat(r); nb += c.total; nd += c.done; });
+  if(boxCfg(t)) todo.sort((a, b) => !!b.r.scatter - !!a.r.scatter || a.r.no - b.r.no);   // v2026-12-31-6 批次改過來的波次（箱號在前）先做，做完才接原本的散單
   // v2026-12-31-4 兩種波次都有時分兩區：一面一箱的先做，混箱的另外列、不混在一起
   const two = ws.some(x => boxClean(x.r)) && ws.some(x => boxMixed(x.r)), mixT = two ? todo.filter(x => boxMixed(x.r)) : []; if(two) todo.splice(0, todo.length, ...todo.filter(x => !boxMixed(x.r)));
   const next = todo[0] || mixT[0];
