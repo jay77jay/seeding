@@ -24,7 +24,8 @@ const ok = (name, cond, extra = '') => { if(cond){ pass++; console.log('✓', na
   await page.setInputFiles('#sgmFile', mk('a', src)); await page.locator('#mvSum').waitFor();
   const card = async k => page.locator('#sheet div', {has: page.locator('[data-ms]'), hasText: k}).last().innerText();
   ok('大小寫統一、自動加字頭', await page.locator('[data-ml]').first().inputValue() === '甲店D613');
-  ok('SG 已是新位置 → 不用搬', (await card('K2')).includes('不用搬'));
+  ok('SG 已是新位置 → 自動結案，不列在清單', await page.evaluate(async () => (await api.listFixes('汐止倉')).find(f => f.sku === 'K2').status === 'fixed' && !$('#sheet').innerText.includes('品K2')));
+  ok('選檔順便更新位置表；商品變少的客戶不動並說明', await page.evaluate(() => S.loc.byClient.get('倉-甲店').get('K4') === 'A5、A6' && S.loc.byClient.get('示範客戶').get('SKU-1') === 'C435上' && $('#sheet').innerText.includes('位置表沒動：示範客戶')));
   ok('放在兩個貨架又分不出來 → 要選', (await card('K3')).includes('請選要搬哪一個') && (await page.locator('#mvSum').innerText()).includes('還有 1 個沒選'));
   ok('原位置對得到其中一個貨架 → 自動選好', await page.locator('[data-mp]').nth(1).inputValue() === '0');
   ok('看起來不只一個貨架 → 提醒', (await card('K6')).includes('不只一個貨架'));
@@ -32,9 +33,9 @@ const ok = (name, cond, extra = '') => { if(cond){ pass++; console.log('✓', na
   ok('任務有客戶 → 不會搬到別家同 SKU；貨架已存在不用建立', (await card('SKU-0')).includes('A142') && (await card('SKU-0')).includes('貨架已存在'));
   if(process.env.SHOT) await page.screenshot({path: process.env.SHOT});
   ok('手機寬度沒有橫向捲動', await page.evaluate(() => $('#sheet').scrollWidth <= $('#sheet').clientWidth));
-  await page.locator('[data-mp]').first().selectOption('1'); await page.locator('[data-mon]').nth(4).uncheck();
-  await page.locator('[data-ml]').nth(3).fill('手改1'); await page.locator('[data-pre]').first().fill('甲'); await page.locator('[data-grp]').first().fill('甲區');
-  ok('改字頭 → 沒手改過的跟著變，手改的不動', await page.locator('[data-ml]').first().inputValue() === '甲D613' && await page.locator('[data-ml]').nth(3).inputValue() === '手改1');
+  await page.locator('[data-mp]').first().selectOption('1'); await page.locator('[data-mon]').nth(3).uncheck();
+  await page.locator('[data-ml]').nth(2).fill('手改1'); await page.locator('[data-pre]').first().fill('甲'); await page.locator('[data-grp]').first().fill('甲區');
+  ok('改字頭 → 沒手改過的跟著變，手改的不動', await page.locator('[data-ml]').first().inputValue() === '甲D613' && await page.locator('[data-ml]').nth(2).inputValue() === '手改1');
   await page.locator('[data-pre]').first().fill('甲店');
   const k = await dl('#mvRack'), v = await dl('#mvMove');
   ok('建立貨架檔', k[0].join() === 'ID,貨架名稱,貨架組名稱,貨架容量,排序' && k.slice(1).map(r => r[1] + r[2]).join() === '甲店D613甲區,甲店B9甲區,手改1甲區', JSON.stringify(k));
@@ -42,7 +43,7 @@ const ok = (name, cond, extra = '') => { if(cond){ pass++; console.log('✓', na
   ok('字頭與貨架組記住', await page.evaluate(async () => (await api.getSettings()).sgRack['倉-甲店'].grp === '甲區'));
   await reopen(); const f2 = mk('b', [W('倉-甲店', '襪子', 'K1', '甲店D613'), W('倉-甲店', 'b', 'K2', '甲店C328')]);
   await page.setInputFiles('#locFile', f2); await page.waitForFunction(() => /自動結案|失敗/.test(S.locMsg));
-  ok('重新匯出上傳 → 有字頭也會自動結案', (await page.evaluate(() => S.locMsg)).includes('2 筆現場修正'), await page.evaluate(() => S.locMsg));
+  ok('重新匯出上傳 → 有字頭也會自動結案', (await page.evaluate(() => S.locMsg)).includes('1 筆現場修正'), await page.evaluate(() => S.locMsg));
   await page.evaluate(() => { S.locMsg = ''; }); const filled = W('倉-甲店', 'a', 'K1', 'D313'); filled[5] = 'D1'; await page.setInputFiles('#locFile', mk('c', [filled])); await page.waitForFunction(() => /失敗/.test(S.locMsg));
   ok('把移動檔當位置檔上傳 → 擋下', (await page.evaluate(() => S.locMsg)).includes('要匯入 SG 的移動檔'));
   await page.evaluate(() => { S.locMsg = ''; }); await page.setInputFiles('#locFile', mk('d', [W('示範客戶', 'x', 'SKU-1', 'A1')])); await page.waitForFunction(() => /已上傳/.test(S.locMsg));
@@ -61,6 +62,35 @@ const ok = (name, cond, extra = '') => { if(cond){ pass++; console.log('✓', na
   ok('SG 已有沒字頭的同名貨架 → 用它，不重複建立', await page.locator('[data-ml]').first().inputValue() === 'B241');
   const so = await page.evaluate(() => sortByLoc(['丙店15B-4-2', '丙店區', '丙店10B-1-3', '丁店3-2-1', '丁店1-2上', 'A142'].map((l, i) => { S.loc.base.set('z' + i, l); return {sku: 'z' + i, name: 'n' + (9 - i)}; })).map(p => p.loc).join());
   ok('丙店10B、丁店1-2 照貨架排', so === 'A142,丁店1-2上,丁店3-2-1,丙店10B-1-3,丙店15B-4-2,丙店區', so);
-  await reopen(); await page.locator('[data-fx]').first().click(); ok('手動結案但位置表還是舊的 → 提醒', dlg.includes('結案後撿貨會看到舊位置'), dlg);
+  await fix('M1', '舊1', '新1', {client: '示範客戶', at: Date.now() + 1e6}); await reopen(); await page.locator('[data-fx]').first().click(); await page.waitForTimeout(300);
+ok('手動結案 → 位置表也改成新位置', await page.evaluate(async () => (await api.listFixes('汐止倉')).find(f => f.sku === 'M1').status === 'fixed' && S.loc.byClient.get('示範客戶').get('M1') === '新1'));
+  // ---- 只匯出一次：下載 → 匯入 SG → 按完成 ----
+  const FX = sku => page.evaluate(async sku => (await api.listFixes('汐止倉')).find(f => f.sku === sku), sku), LOC = sku => page.evaluate(sku => S.loc.byClient.get('一次客').get(sku), sku);
+  const z1 = (a, b) => [W('一次客', 'a', 'E1', a), W('一次客', 'b', 'E2', b), W('一次客', 'b', 'E2', 'C2'), W('一次客', 'c', 'E3', 'C9'), W('一次客', 'n', 'E4', '')];
+  const nm = (t, x) => `one_all-${t}_${x}`, t0 = Math.floor(Date.now() / 1000) - 60;
+  await page.evaluate(async () => { for(const f of await api.listFixes('汐止倉')) if(f.status === 'open') await api.updateFix(f.id, {status: 'replaced'}); });
+  await fix('E1', 'C1', 'D1', {client: '一次客'}); await fix('E2', 'C1、C2', 'D2', {client: '一次客'}); await fix('E4', '', 'D4', {client: '一次客'}); await reopen();
+  await page.setInputFiles('#sgmFile', mk(nm(t0, 1), z1('C1', 'C1'))); await page.locator('#mvSum').waitFor();
+  ok('還沒下載移動檔 → ③ 不能按', await page.locator('#mvDone').isDisabled());
+  await page.locator('[data-mp]').selectOption('0'); const m1 = await dl('#mvMove'); await page.waitForFunction(() => !$('#mvDone').disabled);
+  ok('沒有貨架的商品也能放上新貨架', m1.some(q => q[2] === 'E4' && q[4] === '' && q[5] === '一次客D4'), JSON.stringify(m1));
+  await page.click('#mvNo'); await reopen(); ok('關掉再進來 → 還看得到「等匯入 SG：3 個」', (await page.locator('#app').innerText()).includes('等匯入 SG：3 個'));
+  if(process.env.SHOT) await page.screenshot({path: process.env.SHOT.replace('.png', '2.png'), fullPage: true});
+  await page.click('#sgDone'); await page.waitForFunction(() => S.loc.byClient.get('一次客').get('E1') === '一次客D1'); await page.waitForTimeout(200);
+  ok('按完成 → 位置更新、多貨架只換搬的那個、沒貨架的也補上、別的不變', await LOC('E2') === '一次客D2、C2' && await LOC('E4') === '一次客D4' && await LOC('E3') === 'C9' && (await FX('E1')).status === 'fixed' && !(await page.locator('#sgDone').count()), await LOC('E2'));
+  // 舊檔（按完成之前匯出的）：不會把位置改回去，也不算漏匯
+  await page.evaluate(() => { S.sgmMsg = ''; }); await page.setInputFiles('#sgmFile', mk(nm(t0, 2), z1('C1', 'C1'))); await page.waitForFunction(() => /目前沒有要搬/.test(S.sgmMsg));
+  ok('用按完成之前的舊檔 → 位置不會變回去', await LOC('E1') === '一次客D1');
+  // 新檔：E1 沒匯入成功、其他成功
+  const rowsN = [W('一次客', 'a', 'E1', 'C1'), W('一次客', 'b', 'E2', '一次客D2'), W('一次客', 'b', 'E2', 'C2'), W('一次客', 'c', 'E3', 'C9'), W('一次客', 'n', 'E4', '一次客D4')], t1 = t0 + 3600;
+  await page.setInputFiles('#locFile', mk(nm(t1, 3), rowsN)); await page.waitForFunction(() => /補匯/.test(S.locMsg));
+  ok('上傳位置檔：SG 還是舊位置 → 列出要補匯、保留新位置', (await page.evaluate(() => S.locMsg)).includes('E1') && await LOC('E1') === '一次客D1' && (await FX('E2')).mv.ok === true);
+  await page.setInputFiles('#sgmFile', mk(nm(t1 + 5, 4), rowsN)); await page.locator('#mvSum').waitFor(); const m2 = await dl('#mvMove');
+  ok('漏匯的自動放進下一份移動檔', m2.length === 2 && m2[1][2] === 'E1' && m2[1][4] === 'C1' && m2[1][5] === '一次客D1' && (await page.locator('#sheet').innerText()).includes('要補匯'), JSON.stringify(m2));
+  await page.click('#mvNo'); rowsN[0] = W('一次客', 'a', 'E1', '一次客D1'); await page.evaluate(() => { S.sgmMsg = ''; }); await page.setInputFiles('#sgmFile', mk(nm(t1 + 7200, 5), rowsN)); await page.waitForFunction(() => /目前沒有要搬/.test(S.sgmMsg));
+  ok('補匯後 → 核對完成，不再提醒', (await FX('E1')).mv.ok === true);
+  await page.evaluate(() => { S.sgmMsg = ''; }); await page.setInputFiles('#sgmFile', mk(nm(t1, 6), rowsN.map(q => q.map((v, i) => i === 4 && v === 'C9' ? 'Z9' : v)))); await page.waitForFunction(() => /比位置表舊/.test(S.sgmMsg));
+  ok('比位置表還舊的檔案 → 不更新位置表並提醒', await LOC('E3') === 'C9');
+  const fl = z1('C1', 'C1'); fl[0][5] = 'X'; await page.setInputFiles('#sgmFile', mk('fl', fl)); await page.waitForFunction(() => /已經有填/.test(S.sgmMsg)); ok('誤選已填新貨架的檔 → 擋下', true);
   ok('沒有程式錯誤', !errs.length, errs.join()); await browser.close(); console.log(`通過 ${pass}，失敗 ${fail}`); process.exit(fail ? 1 : 0);
 })();
