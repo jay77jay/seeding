@@ -57,6 +57,14 @@ const ok = (n, c, x = '') => { if(c){ pass++; console.log('✓', n); } else { fa
     // 還沒開裝箱設定、不是發布者
     await ev(() => { __demo.task.boxing = null; __demo.emit(); }); ok('沒開裝箱設定：批次頁沒有按鈕', !(await n('#scBtn'))); await p.click('#taskMore'); await p.click('#scOpen'); ok('先帶去裝箱設定', await n('#bxBase') === 1); await p.click('#mClose');
     await ev(() => { me = {...me, admin: false, email: 'other@t'}; __demo.task.boxing = {size: 25, base: 1}; __demo.emit(); }); await p.click('#taskMore'); ok('一般同仁看不到', !(await n('#scOpen')) && !(await n('#scBtn')));
+    // 受取實況（v2026-12-31-4）：原本的散單從箱子中間開始排（混箱），跟一面一箱的分兩區，下一波先給一面一箱的
+    await ev(() => { const mk = (no, a, sc) => ({id: String(no).padStart(3, '0'), no, ship: '自取', ships: ['自取'], seqFrom: a, seqTo: a + 49, picked: {}, placed: {}, checked: {}, owners: {}, flags: {}, issues: {}, orders: Array.from({length: 50}, (_, i) => ({slot: i + 1, seq: a + i, id: 'X' + (a + i), name: '客', p3: '111', note: '', items: [{k: 0, name: '毛巾', sku: 'S', qty: 1}]})), ...(sc ? {scatter: {at: 1, from: [], sig: ''}} : {})});
+      __demo.rounds.splice(0, 99, mk(1, 3239), mk(2, 3289), mk(16, 3126, 1), mk(17, 3176, 1)); __demo.task.big = true; __demo.task.boxSeal = null; __demo.emit(); }); await p.click('#mClose');
+    ok('下一波是第 16 波，不是第 1 波', /第 16 波/.test(await tx('#nextWave')), await tx('#app')); ok('分兩區：先做 16–17、後面 1–2', /第 16–17 波/.test(await tx('#boxFirst')) && /第 1–2 波/.test(await tx('#boxLater'))); await p.click('summary:has-text("一面分好幾箱")'); await shot('mx1');
+    ok('混箱的卡片有標、另一種沒有', /一面分好幾箱/.test(await tx('.list [data-r="001"]')) && /一面一箱/.test(await tx('.list [data-r="016"]')));
+    await p.click('.list [data-r="001"]'); await p.click('[data-m="check"]'); const mf = await p.locator('.splitface').allInnerTexts(); ok('A 面 1–12→130、13–25→131；B 面 26–37→131、38–50→132', /130箱\s*1–12[\s\S]*131箱\s*13–25/.test(mf[0]) && /131箱\s*26–37[\s\S]*132箱\s*38–50/.test(mf[1]), mf.join('|')); ok('每一格標箱號', /130箱/.test(await tx('.cell[data-slot="12"]')) && /131箱/.test(await tx('.cell[data-slot="13"]'))); await shot('mx2');
+    await p.click('#backBtn'); await p.click('.list [data-r="016"]'); await p.click('[data-m="check"]'); ok('一面一箱的沒有混箱標示', !(await n('.splitface')) && !(await n('.bxn')) && /一面＝一箱/.test(await tx('#rBox')));
+    await ev(() => { __demo.task.boxing = null; __demo.emit(); }); ok('沒開裝箱設定的任務完全不變', !(await n('#rBox'))); await p.click('#backBtn'); ok('照原本順序從第 1 波開始', /第 1 波/.test(await tx('#nextWave')) && !(await n('#boxFirst')));
   }catch(e){ ok('執行到底', false, e.message.slice(0, 700)); await shot('error'); }
   ok('沒有程式錯誤', !errs.length, errs.join()); console.log(pass + ' 通過，' + fail + ' 失敗'); await browser.close(); process.exit(fail ? 1 : 0);
 })();

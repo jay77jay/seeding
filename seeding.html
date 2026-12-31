@@ -151,6 +151,9 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
 .blist li.nt{background:#fff8d6;border:2px solid var(--tape)}
 .blist li.cpd{opacity:.55}
 #bxSeal:disabled,#bxSave:disabled{opacity:.4}
+.bxn{position:absolute;right:2px;bottom:2px;font-size:10px;font-weight:900;line-height:1.4;border-radius:4px;padding:0 4px;color:#fff;background:var(--steel)}
+.bxn.b1{background:var(--pri)}
+.item.mixbox{border:2px dashed var(--pri)}
 .fbx{display:inline-block;background:var(--steel);color:#fff;border-radius:8px;padding:2px 10px;font-size:18px}
 #scGo:disabled{opacity:.4}
 .blist li.bxd{background:var(--steel);border-color:var(--steel);color:#fff;font-weight:900;cursor:default;padding:6px 12px}
@@ -269,7 +272,7 @@ body.gdMin main{padding-bottom:90px}
    v2026-12-31-2 裝箱（現場領取每 N 單一箱）：任務 boxing、boxSeal，見「裝箱」段落。
    v2026-12-31-3 剩餘批次改散單播種（一面 25 籃＝一箱）：批次 moved、波次 scatter／ready，見「剩餘批次改散單播種」段落。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-31-3';
+const SEED_VERSION = '2026-12-31-4';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -1763,6 +1766,11 @@ function faceBox(r, f, lite){
   const nos = [...new Set((r.orders || []).filter(o => faceOf(o.slot) === f).map(o => boxNo(o.seq, c)))]; if(nos.length !== 1) return null; if(lite) return {no: nos[0]};
   const x = boxes().get(nos[0]), p = x.parts.find(q => q.r === r), rest = x.parts.filter(q => q.r !== r && q.n); return {no: x.no, x, p, rest};
 }
+// 一面混好幾箱的波次（v2026-12-31-4）：單序不是從箱子的第 1 單開始排，整面放一箱會跟標籤對不上
+function faceSplit(r, f){ const c = boxCfg(S.task), m = new Map(); if(!c) return [];
+  (r.orders || []).filter(o => faceOf(o.slot) === f).forEach(o => { const n = boxNo(o.seq, c); if(!m.has(n)) m.set(n, []); m.get(n).push(o.slot); }); return [...m]; }
+const boxMixed = r => ['A', 'B'].some(f => faceSplit(r, f).length > 1);
+const boxClean = r => !!boxCfg(S.task) && !boxMixed(r);
 function faceBoxHtml(r, f){
   const v = faceBox(r, f); if(!v) return ''; const {x, p, rest} = v, more = rest.length ? `箱子裡還要有：${rest.map(q => `${esc(q.name)} ${q.n} 包${q.done === q.n ? '（包好了，到待合箱區拿）' : '（還沒包好）'}`).join('、')}` : '';
   const say = x.key === 'sealed' ? '✓ 已封箱' : x.key === 'alert' ? `⚠ 封箱後有變動，${esc(boxAlertTxt(x))}` : p.done < p.n ? `這一面檢查好 ${p.done}/${p.n} 籃` : p.n ? `這一面 ${p.n} 籃都好了，全部放進第 ${x.no} 箱` : '這一面沒有要裝的';
@@ -1987,8 +1995,8 @@ function taskMenu(t){
 }
 function waveCard(r){
   const w = waveState(r), nf = Object.keys(r.flags || {}).length, ppl = activePeople(r);
-  return `<div class="item ${w.key === 'done' ? 'done' : ''}" data-r="${esc(r.id)}"><div class="main">
-        <div class="t">第 ${r.no} 波${shipLabel(r) ? '・' + esc(shipLabel(r)) : ''}${r.sheet && r.sheet !== shipOf(r) ? '・' + esc(r.sheet) : ''}${r.scatter ? '・<span class="pill">一面一箱</span>' : ''}</div>
+  return `<div class="item ${w.key === 'done' ? 'done' : boxMixed(r) ? 'mixbox' : ''}" data-r="${esc(r.id)}"><div class="main">
+        <div class="t">第 ${r.no} 波${shipLabel(r) ? '・' + esc(shipLabel(r)) : ''}${r.sheet && r.sheet !== shipOf(r) ? '・' + esc(r.sheet) : ''}${!boxCfg(S.task) ? '' : boxMixed(r) ? '・<span class="pill pri">⚠ 一面分好幾箱</span>' : '・<span class="pill ok">一面一箱</span>'}</div>
         <div class="s">單序 ${r.seqFrom}–${r.seqTo}・${(r.orders || []).length} 籃${boxRange(r) ? `・${boxRange(r)}` : ''}${probsOf(r).length ? '・' + probPill(r) : ''}${nf ? `・<span class="pill warn">${nf} 異動</span>` : ''}${w.issues ? `・<span class="pill warn">${w.issues} 問題</span>` : ''}${w.held ? `・<span class="pill">${w.held} 保留</span>` : ''}${ppl.length ? `・👤 ${esc(ppl.join('、'))}` : ''}</div>
         <div class="bar"><i style="width:${w.pct}%"></i></div></div>
         <span class="pill ${w.cls}" style="flex:none">${w.label}</span></div>`;
@@ -2000,7 +2008,9 @@ function bigOverview(t){
   const ws = S.rounds.map(r => ({r, w: waveState(r)}));
   const act = ws.filter(x => x.w.key !== 'todo' && x.w.key !== 'done'), todo = ws.filter(x => x.w.key === 'todo'), done = ws.filter(x => x.w.key === 'done');
   let nb = 0, nd = 0; S.rounds.forEach(r => { const c = checkStat(r); nb += c.total; nd += c.done; });
-  const next = todo[0];
+  // v2026-12-31-4 兩種波次都有時分兩區：一面一箱的先做，混箱的另外列、不混在一起
+  const two = ws.some(x => boxClean(x.r)) && ws.some(x => boxMixed(x.r)), mixT = two ? todo.filter(x => boxMixed(x.r)) : []; if(two) todo.splice(0, todo.length, ...todo.filter(x => !boxMixed(x.r)));
+  const next = todo[0] || mixT[0];
   const grp = (title, xs, open) => xs.length ? `<details class="grp" ${open ? 'open' : ''}><summary>${title}（${xs.length} 波）</summary><div class="list">${xs.map(x => waveCard(x.r)).join('')}</div></details>` : '';
   return `<div class="card"><div style="font-size:22px;font-weight:800">${fmtN(nd)} <span style="font-size:15px;font-weight:400;color:var(--mute)">/ ${fmtN(nb)} 單檢查完成・${nb ? Math.round(nd / nb * 100) : 0}%</span></div>
       <div class="bar" style="height:10px"><i style="width:${nb ? nd / nb * 100 : 0}%;background:var(--steel)"></i></div>
@@ -2008,7 +2018,7 @@ function bigOverview(t){
       ${next ? `<button class="btn" id="nextWave" data-r="${esc(next.r.id)}" style="margin-top:10px">開始下一波：第 ${next.r.no} 波</button>` : ''}
       <input type="search" id="tq" value="${esc(S.q)}" placeholder="搜尋波號、單序、訂單編號、收件人" style="width:100%;margin-top:10px;padding:10px;font-size:16px;border:1px solid var(--line);border-radius:8px">
       <div class="hits list" id="hits" style="margin-top:8px">${searchHits(S.q)}</div></div>
-    ${grp('進行中與接下來', [...act, ...todo.slice(0, Math.max(0, BIG_SHOW - act.length))], true)}${grp('其他未開始', todo.slice(Math.max(0, BIG_SHOW - act.length)), false)}${grp('已完成', done, false)}`;
+    ${two ? `<div class="banner ok" id="boxFirst" style="margin:12px 0 0">${todo.length ? `先做「一面一箱」的：第 ${seqTxt(todo.map(x => x.r.no))} 波<div style="font-weight:400">檢查完，整面直接放進同一箱。</div>` : '「一面一箱」的都開始做了'}</div>` : ''}${grp(two ? '✅ 一面一箱：進行中與接下來' : '進行中與接下來', [...act, ...todo.slice(0, Math.max(0, BIG_SHOW - act.length))], true)}${grp(two ? '✅ 一面一箱：其他未開始' : '其他未開始', todo.slice(Math.max(0, BIG_SHOW - act.length)), false)}${mixT.length ? `<div class="banner pri" id="boxLater" style="margin:14px 0 0">⚠ 後面再做：第 ${seqTxt(mixT.map(x => x.r.no))} 波，一面不是一箱<div style="font-weight:400">一面的籃子要分好幾箱，照每一格寫的箱號分開裝。</div></div>${grp('⚠ 一面分好幾箱', mixT, false)}` : ''}${grp('已完成', done, false)}`;
 }
 const fmtN = n => Number(n).toLocaleString('en-US');
 /* 搜尋：「66波」「第66波」找波號；數字找單序／訂單編號；文字找收件人。最多列 20 筆 */
@@ -2143,6 +2153,7 @@ function roundHead(r){
     <div class="sticky">
       <div class="seg four">${[['pick','撿貨'],['item','播種・商品'],['slot','播種・籃子'],['check','檢查']].map(([m, t]) => `<button data-m="${m}" class="${S.mode === m ? 'on' : ''}">${t}</button>`).join('')}</div>
       <div class="muted">${shipLabel(r) ? `<b>${esc(shipLabel(r))}</b>・` : ''}單序 ${r.seqFrom}–${r.seqTo}・${S.mode === 'pick' ? `撿貨 ${pk.n}/${pk.total} 種` : `播種 ${s.put}/${s.total} 項`}・檢查 ${c.done}/${c.total} 籃${c.issues ? `・<b style="color:var(--warn)">${c.issues} 籃有問題</b>` : ''}${c.held ? `・${c.held} 籃保留` : ''}${ppl.length ? `・👤 ${esc(ppl.join('、'))}` : ''}</div>
+      ${!boxCfg(S.task) ? '' : boxMixed(r) ? '<div id="rBox"><b style="color:var(--pri)">⚠ 這一波一面不是一箱，照籃子上的箱號分開裝</b></div>' : '<div id="rBox"><b style="color:var(--ok)">✅ 這一波一面＝一箱</b></div>'}
       <div class="bar"><i style="width:${S.mode === 'check' ? (c.total ? c.done / c.total * 100 : 0) : S.mode === 'pick' ? (pk.total ? pk.n / pk.total * 100 : 0) : (s.total ? s.put / s.total * 100 : 0)}%;${S.mode === 'check' ? 'background:var(--steel)' : ''}"></i></div>
     </div>`;
 }
@@ -2224,13 +2235,13 @@ function gridHtml(r, cellOf){
   const shp = slot => { if(!mix) return ''; const o = (r.orders || []).find(x => x.slot === slot), v = o && shipO(r, o); return v ? `<span class="shp">${esc(v)}</span>` : ''; };
   const faces = used > PER_FACE ? ['A','B'] : ['A'];
   return (r.scatter ? '<p class="muted" style="margin:0 0 8px">一面＝一箱，籃號照箱子裡的順序。<b>空的格子不用放</b>，那一單已經包好，或在別的批次、散單裡。</p>' : '') + faces.map(f => {
-    const base = f === 'A' ? 0 : PER_FACE;
+    const base = f === 'A' ? 0 : PER_FACE, sp = faceSplit(r, f), bn = new Map(sp.length > 1 ? sp.flatMap(([n, xs], i) => xs.map(x => [x, `<span class="bxn b${i % 2}">${n}箱</span>`])) : []);
     let cells = '';
     for(let i = 1; i <= PER_FACE; i++){
       const slot = base + i, c = cellOf(slot);
-      cells += `<div class="cell ${c.cls}${c.pri ? ' pri' : ''}" ${c.click ? `data-slot="${slot}"` : ''}><span class="no">${slot}</span>${shp(slot)}<span class="q">${esc(c.q)}</span>${c.tag ? `<span class="tag">${esc(c.tag)}</span>` : ''}</div>`;
+      cells += `<div class="cell ${c.cls}${c.pri ? ' pri' : ''}" ${c.click ? `data-slot="${slot}"` : ''}><span class="no">${slot}</span>${shp(slot)}<span class="q">${esc(c.q)}</span>${c.tag ? `<span class="tag">${esc(c.tag)}</span>` : ''}${bn.get(slot) || ''}</div>`;
     }
-    return `<div class="face"><h3>${f} 面（${base + 1}～${base + PER_FACE}，最上層左邊開始）${(v => v ? `　<b class="fbx">📦 第 ${v.no} 箱</b>` : '')(faceBox(r, f, true))}</h3>${S.mode === 'check' && S.view === 'round' ? faceBoxHtml(r, f) : ''}<div class="grid">${cells}</div></div>`;
+    return `<div class="face"><h3>${f} 面（${base + 1}～${base + PER_FACE}，最上層左邊開始）${(v => v ? `　<b class="fbx">📦 第 ${v.no} 箱</b>` : '')(faceBox(r, f, true))}</h3>${sp.length > 1 ? `<div class="banner pri splitface" style="font-size:16px;margin:6px 0">⚠ 這一面要分 ${sp.length} 箱，不能整面放同一箱${sp.map(([n, xs], i) => `<div><span class="bxn b${i % 2}" style="position:static;font-size:14px">${n}箱</span> ${seqTxt(xs)} 號籃</div>`).join('')}</div>` : ''}${S.mode === 'check' && S.view === 'round' ? faceBoxHtml(r, f) : ''}<div class="grid">${cells}</div></div>`;
   }).join('');
 }
 
