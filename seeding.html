@@ -151,6 +151,8 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
 .blist li.nt{background:#fff8d6;border:2px solid var(--tape)}
 .blist li.cpd{opacity:.55}
 #bxSeal:disabled,#bxSave:disabled{opacity:.4}
+.fbx{display:inline-block;background:var(--steel);color:#fff;border-radius:8px;padding:2px 10px;font-size:18px}
+#scGo:disabled{opacity:.4}
 .blist li.bxd{background:var(--steel);border-color:var(--steel);color:#fff;font-weight:900;cursor:default;padding:6px 12px}
 .blist li .cpw{font-size:13px;color:var(--ok);font-weight:700}
 .cpl{display:flex;gap:8px;align-items:center;font-size:15px;padding:4px 0;border-top:1px dashed var(--line)}
@@ -265,8 +267,9 @@ body.gdMin main{padding-bottom:90px}
      每一單算給斷點的人，沒有斷點就算給「起點在它前面、最靠近它」的人（bOwn）。placed.start.from＝沒有人按開始、直接從中間做的起點；checked.done.seg＝按完成時已經照分工核對過（沒有這個欄位的舊紀錄照舊算給按完成的人）。
      撿貨 picked.hp_<帳號>＝{by,byName,at,over?} 一起撿／接手（臨時人員的 key 用 uid，firestore.rules 只准寫自己那個）；picked.done.proxy＝沒撿、只是幫忙按。多人撿貨不分件數。
    v2026-12-31-2 裝箱（現場領取每 N 單一箱）：任務 boxing、boxSeal，見「裝箱」段落。
+   v2026-12-31-3 剩餘批次改散單播種（一面 25 籃＝一箱）：批次 moved、波次 scatter／ready，見「剩餘批次改散單播種」段落。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-31-2';
+const SEED_VERSION = '2026-12-31-3';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -287,7 +290,7 @@ const api = DEMO ? demoApi() : fireApi();
 const ALL_WH = ['松江倉','承德倉','信義倉','東門倉','汐止倉','南京倉','中和倉'];   // 訪客可以看任何倉（規則允許讀全部播種任務）
 /* v2026-11-30-11 訪客（me.viewer）只能看：所有寫入一律擋下（規則也會擋，這裡先擋免得畫面先變了又跳回） */
 const VIEWER_MSG = '訪客只能看，不能修改';
-['join', 'updateRound', 'mark', 'updateTask', 'sealBox', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setGuestPick', 'setSettings', 'addLog', 'deleteTask', 'savePushSub', 'sendPush', 'savePackEntry', 'deletePackEntry', 'setPackStatus', 'setPackSettings', 'saveRepSetting', 'repSend', 'repUndo'].forEach(k => {
+['join', 'updateRound', 'mark', 'updateTask', 'sealBox', 'scatter', 'unscatter', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setGuestPick', 'setSettings', 'addLog', 'deleteTask', 'savePushSub', 'sendPush', 'savePackEntry', 'deletePackEntry', 'setPackStatus', 'setPackSettings', 'saveRepSetting', 'repSend', 'repUndo'].forEach(k => {
   const f = api[k]; if(f) api[k] = (...a) => me && me.viewer ? Promise.reject(new Error(VIEWER_MSG)) : f(...a);
 });
 
@@ -402,6 +405,31 @@ function fireApi(){
       return db.runTransaction(async tx => { const d = await tx.get(T(taskId)), cur = ((d.data() || {}).boxSeal || {})[no] || null;
         if((cur ? cur.at : 0) !== (prevAt || 0)) return cur || {gone: 1};
         tx.update(T(taskId), {[`boxSeal.${no}`]: val}); return null; });
+    },
+    // 剩餘批次改散單（v2026-12-31-3）：批次重新讀最新的，任何一批有人動了就整個不寫
+    async scatter(taskId, want, c, st){
+      if(navigator.onLine === false) throw new Error(OFFLINE_MSG);
+      const R = T(taskId).collection('rounds'), qs = await R.get({source: 'server'}), no0 = Math.max(0, ...qs.docs.map(d => d.data()).filter(x => x.kind !== 'batch').map(x => Number(x.no) || 0)) + 1;
+      return db.runTransaction(async tx => {
+        const td = await tx.get(T(taskId)), ds = await Promise.all(want.map(w => tx.get(R.doc(w.id)))), t = td.data(), now = boxCfg(t); if(!now || now.size !== c.size || now.base !== c.base) throw new Error('裝箱設定剛剛改過');
+        const P = scatterPlan(ds.map(d => d.exists ? {id: d.id, ...d.data()} : null), want, c, no0, st);
+        for(const d of await Promise.all(P.rounds.map(r => tx.get(R.doc(r.id))))) if(d.exists) throw new Error('別人剛剛也改了，請再試一次');
+        P.rounds.forEach(({id, ...r}) => tx.set(R.doc(id), r)); P.moved.forEach(([id, p]) => tx.update(R.doc(id), p));
+        tx.update(T(taskId), {rounds: FV.increment(P.rounds.length), orders: FV.increment(P.n), batches: FV.increment(-P.moved.length), batchOrders: FV.increment(-P.n)});
+        return {rounds: P.rounds.map(r => r.no), n: P.n};
+      });
+    },
+    async unscatter(taskId, at){
+      if(navigator.onLine === false) throw new Error(OFFLINE_MSG);
+      const R = T(taskId).collection('rounds'), qs = await R.get({source: 'server'}), ids = f => qs.docs.filter(d => f(d.data())).map(d => d.id), ri = ids(x => x.scatter && x.scatter.at === at), bi = ids(x => x.moved && x.moved.at === at);
+      if(!ri.length || !bi.length) throw new Error('找不到，可能已經改回去了');
+      return db.runTransaction(async tx => {
+        const rs = await Promise.all(ri.map(i => tx.get(R.doc(i)))), bs = await Promise.all(bi.map(i => tx.get(R.doc(i))));
+        if(rs.some(d => !d.exists || scatterTouched(d.data()))) throw new Error('已經有人開始做了，不能改回批次'); if(bs.some(d => !d.exists || !d.data().moved)) throw new Error('可能已經改回去了');
+        const n = rs.reduce((a, d) => a + d.data().orders.length, 0);
+        bs.forEach(d => tx.update(d.ref, {...scatterBack(d.data().moved), moved: FV.delete()})); rs.forEach(d => tx.delete(d.ref));
+        tx.update(T(taskId), {rounds: FV.increment(-rs.length), orders: FV.increment(-n), batches: FV.increment(bs.length), batchOrders: FV.increment(n)});
+      });
     },
     // ---- 商品位置（v2026-11-30-4）
     watchLocs(wh, cb, err){
@@ -535,6 +563,10 @@ function demoApi(){
     async updateRound(tid, rid, patch){ const r = pick(tid)[1].find(x => x.id === rid); for(const [k, v] of Object.entries(patch)) setPath(r, k, v); emit(); },
     async mark(tid, rid, ops){ const r = pick(tid)[1].find(x => x.id === rid), {patch, res} = applyMarks(r, ops); for(const [k, v] of Object.entries(patch)) setPath(r, k, v); emit(); return res; },
     async updateTask(tid, patch){ if(!['demo', 'demobig'].includes(tid)) throw new Error('not-found'); const t = pick(tid)[0]; Object.entries(patch).forEach(([k, v]) => setPath(t, k, v)); emit(); },
+    async scatter(tid, want, c, st){ const [t, rs] = pick(tid), P = scatterPlan(want.map(w => { const x = rs.find(r => r.id === w.id); return x && JSON.parse(JSON.stringify({...x, _l: undefined})); }), want, c, Math.max(0, ...rs.filter(x => x.kind !== 'batch').map(x => x.no)) + 1, st);
+      P.moved.forEach(([id, p]) => { const x = rs.find(r => r.id === id); Object.assign(x, p); delete x._l; }); rs.push(...JSON.parse(JSON.stringify(P.rounds))); t.rounds += P.rounds.length; t.orders += P.n; t.batches -= P.moved.length; t.batchOrders -= P.n; emit(); return {rounds: P.rounds.map(r => r.no), n: P.n}; },
+    async unscatter(tid, at){ const [t, rs] = pick(tid), L = rs.filter(r => r.scatter && r.scatter.at === at), B = rs.filter(r => r.moved && r.moved.at === at); if(L.some(scatterTouched)) throw new Error('已經有人開始做了，不能改回批次');
+      B.forEach(b => { Object.assign(b, scatterBack(b.moved)); delete b.moved; delete b._l; }); L.forEach(r => rs.splice(rs.indexOf(r), 1)); const n = L.reduce((a, r) => a + r.orders.length, 0); t.rounds -= L.length; t.orders -= n; t.batches += B.length; t.batchOrders += n; emit(); },
     async sealBox(tid, no, val, prevAt){ const t = pick(tid)[0], cur = (t.boxSeal || {})[no] || null; if((cur ? cur.at : 0) !== (prevAt || 0)) return cur || {gone: 1}; setPath(t, `boxSeal.${no}`, val); emit(); return null; },
     async addLog(){},
     async getRounds(tid){ return pick(tid)[1].map(r => JSON.parse(JSON.stringify(r))); },
@@ -1155,13 +1187,13 @@ function openTask(id){
   stopPack(); if(!me.guest) watchPackOf(id);   // 臨時人員不填包材（規則也讀不到）
   ensureTasksWatch();   // v2026-12-20-1
   let joined = false;
-  if(pre && warm && taskAccess(pre) === 'ok'){ S.task = pre; S.rounds = warm.filter(r => !isBatch(r)); S.batches = warm.filter(isBatch); overlayMarks(); ensureLocs(pre.wh); }
+  if(pre && warm && taskAccess(pre) === 'ok'){ S.task = pre; S.rounds = warm.filter(r => !isBatch(r)); S.batches = warm.filter(liveBatch); overlayMarks(); ensureLocs(pre.wh); }
   else if(pre) setHeader(pre.name, true);
   render();   // 先顯示「讀取中」；示範模式的監聽會同步回呼，放後面會蓋掉「別的倉」提示
   S.unsub = api.watchTask(id, (t, rs) => {
     if(!t){ S.unsub && S.unsub(); S.unsub = null; toast('找不到這個任務（可能已被刪除或網址有誤）', 5000); openTasks(); return; }
     if(taskAccess(t) !== 'ok'){ S.task = null; renderNoAccess(t); return; }
-    S.live = true; S.task = t; S.rounds = rs.filter(r => !isBatch(r)); S.batches = rs.filter(isBatch); if(!me.guest) keepWarm(id, rs); overlayMarks(); ensureLocs(t.wh);
+    S.live = true; S.task = t; S.rounds = rs.filter(r => !isBatch(r)); S.batches = rs.filter(liveBatch); if(!me.guest) keepWarm(id, rs); overlayMarks(); ensureLocs(t.wh);
     // 點進來（從清單或網址）就自動加入成員，之後任務會出現在他的清單
     if(!me.guest && !me.viewer && !joined && !(t.members || []).includes(me.email)){ joined = true; api.join(id).catch(() => {}); }
     if(!me.guest && !me.viewer) syncDone(t, S.rounds, S.batches);
@@ -1226,6 +1258,7 @@ function renderTask(app){
   app.querySelectorAll('[data-b]').forEach(el => el.onclick = () => openBatch(el.dataset.b));
   app.querySelectorAll('[data-bf]').forEach(el => el.onclick = () => { S.bf[t.id] = el.dataset.bf; render(); });
   app.querySelectorAll('[data-tt]').forEach(el => el.onclick = () => { S.ttab[t.id] = el.dataset.tt; render(); window.scrollTo(0, 0); });
+  const sb = $('#scBtn'); if(sb) sb.onclick = openScatter;
   const pa = $('#probAll'); if(pa) pa.onclick = probAll;
   if(!me.guest) $('#taskMore').onclick = () => taskMenu(t);
   const pb = $('#packBtn'); if(pb) pb.onclick = () => openPackOfTask();
@@ -1362,7 +1395,8 @@ function batchOverview(){
     + sec(`⚠️ 做完了，但還有問題沒處理・${doneBad.length} 批・${units(doneBad)} 單`, doneBad)
     + sec(`✓ 已完成・${done.length} 批・${units(done)} 單`, done);
   const cnt = k => W.filter(([, w]) => bInF(w, k)).length, wait = W.filter(([, w]) => !w.fin && !w.ready).length;
-  return `<div class="seg four" id="bSeg">${Object.entries(BF).filter(([k]) => !noPick() || k === 'pack' || k === 'done').map(([k, v]) => `<button data-bf="${k}" class="${k === f ? 'on' : ''}">${v} ${cnt(k)}</button>`).join('')}</div>`
+  const sc = boxCfg(S.task) && canUndoOthers() && !me.guest && S.batches.some(b => !scatterWhy(b));
+  return (sc ? '<button class="btn ghost" id="scBtn" style="margin-bottom:10px">混箱太多？剩下的批次改用散單播種</button>' : '') + `<div class="seg four" id="bSeg">${Object.entries(BF).filter(([k]) => !noPick() || k === 'pack' || k === 'done').map(([k, v]) => `<button data-bf="${k}" class="${k === f ? 'on' : ''}">${v} ${cnt(k)}</button>`).join('')}</div>`
     + (f === 'pack' && wait ? `<p class="muted" id="bWaitNote" style="margin:0 2px 8px">另外 ${wait} 批還沒撿好，撿好會自動出現在這裡。</p>` : '')
     + (html || `<div class="card muted">${f === 'pack' ? (wait ? '目前沒有可以包的批次，請等撿貨同仁。' : '沒有要包裝的批次了。') : f === 'pick' ? '沒有要撿的批次了。' : '還沒有完成的批次。'}</div>`);
 }
@@ -1556,7 +1590,7 @@ const boxLeft = (t, rs, bs) => boxCfg(t) ? [...boxModel(t, rs, bs).values()].fil
 const boxLabel = x => ({alert: ['封箱後有變動', 'warn'], ready: ['可以封箱', 'ok'], ask: ['先確認再封', 'pri'], doing: [`包好 ${x.done}/${x.n}`, 'pri'], todo: ['還沒開始', ''], none: ['沒有要裝的', ''], sealed: ['✓ 已封箱', 'ok']})[x.key];
 const boxAlertTxt = x => [x.takeOut.length ? `要拿出來：單序 ${seqTxt(x.takeOut)}` : '', x.putIn.length ? `要補進去：單序 ${seqTxt(x.putIn)}` : '', x.redo.length ? `又變成沒包好或有問題：單序 ${seqTxt(x.redo)}` : ''].filter(Boolean).join('；');
 const boxTag = seq => { const c = boxCfg(S.task); return c ? `第 ${boxNo(seq, c)} 箱` : ''; };
-const boxRange = r => { const c = boxCfg(S.task), q = c ? (isBatch(r) ? bList(r) : r.orders || []).map(o => boxNo(o.seq, c)) : []; if(!q.length) return ''; return `📦 第 ${gapTxt([[Math.min(...q), Math.max(...q)]])} 箱`; };
+const boxRange = r => { const c = boxCfg(S.task), q = c ? (isBatch(r) ? bList(r) : r.orders || []).map(o => boxNo(o.seq, c)) : []; if(!q.length) return ''; return `📦 第 ${seqTxt(new Set(q))} 箱`; };
 /* 批次頁、散單檢查頁：這一批要拆去哪幾箱。別批也有份的箱子不要封，先放待合箱區 */
 function boxGuide(r){
   if(!boxCfg(S.task)) return '';
@@ -1644,6 +1678,96 @@ function openBoxSet(t){
   const off = $('#bxOff'); if(off) off.onclick = () => { if(confirm('關閉後，批次頁不再顯示要裝到哪一箱。確定？')) put(off, null, 'boxOff', '已關閉裝箱指示'); };
 }
 const boxSheet = (t, rs, bs) => [['箱號', '單序起', '單序迄', '這個任務要裝（包）', '封箱時數到（包）', '狀態', '封箱人', '封箱時間', '組成', '沒放進去的單序', '不在這個任務的單序'], ...[...boxModel(t, rs, bs).values()].map(x => [x.no, x.from, x.to, x.n, x.seal ? x.seal.n : '', boxLabel(x)[0] + (x.key === 'alert' ? `：${boxAlertTxt(x)}` : ''), x.seal ? whoOf(x.seal) : '', x.seal ? fullTime(x.seal.at) : '', x.parts.map(p => `${p.name} ${p.n} 包`).join('、'), seqTxt(x.out), seqTxt(x.miss)])];
+
+/* ================= 剩餘批次改散單播種（v2026-12-31-3）=================
+   批次照商品切、箱子照單序切，混箱多的時候容易放錯。還沒開始包的批次可以改成散單波次：一面 25 籃＝一箱，籃號＝那一單在箱子裡的順序，檢查完整面放進同一箱。
+   單序、箱號、標籤都不變；空的格子＝那一單不在這裡（已經包好、別批正在做、早就取消）。
+   新波次：一般散單格式＋scatter{at（同一次轉換的代號）,by,byName,from[批次代號],sig（剛轉好的樣子，復原前比對有沒有人動過）}、ready[{code,place,n}]（貨已經撿好的批次）
+   原批次：n 0、list '[]'、pick []、issues {}，原本的內容收進 moved{at,by,byName,n,list,pick,issues}；舊版手機只會看到一批 0 單，不會重複包。
+   全部在同一個 transaction：有人剛好開始撿或包，就整個不轉。復原＝新波次都還沒人動過才可以。 */
+const liveBatch = r => isBatch(r) && !r.moved;
+function scatterWhy(b){   // 不能轉的原因，可以轉就回空字串
+  const w = bState(b); if(w.fin) return '做完了'; if(w.stage === 'packing') return '已經有人在包';
+  if(w.picking) return '有人正在撿'; if(!bList(b).length) return '沒有單';
+  return bOpenIssues(b).some(x => x.k === 'all') ? '有整批問題還沒處理' : '';
+}
+// 贈品在批次清單是一段文字（提袋×1、貼紙×2），用揀貨表的贈品名稱拆回品項；拆不出來的留在備註，不能不見
+function scatterGifts(b, text){
+  let s = String(text || ''); const out = [];
+  (b.pick || []).filter(p => /（贈品）$/.test(p.name)).map(p => [p, p.name.replace(/（贈品）$/, '')]).sort((x, y) => y[1].length - x[1].length).forEach(([p, g]) => {
+    const i = s.indexOf(g + '×'); if(i < 0) return; const m = /^\d+/.exec(s.slice(i + g.length + 1)); if(!m) return;
+    out.push({name: p.name, sku: p.sku || '', qty: Number(m[0])}); s = s.slice(0, i) + s.slice(i + g.length + 1 + m[0].length); });
+  s = s.replace(/^[、\s]+|[、\s]+$/g, '').replace(/、{2,}/g, '、'); return [out, s];
+}
+const scatterSig = r => hk(JSON.stringify([(r.orders || []).map(o => [o.slot, String(o.id), o.note || '', (o.items || []).map(i => [i.k, i.sku, i.name, Number(i.qty)])]), ...['flags', 'issues', 'probOk'].map(f => Object.keys(r[f] || {}).filter(k => r[f][k]).sort())]));
+function scatterBuild(bs, c, no0, st){
+  const B = new Map();
+  bs.forEach(b => bList(b).forEach(o => { const n = boxNo(o.seq, c); if(!B.has(n)) B.set(n, []); B.get(n).push([b, o]); }));
+  const ks = [...B.keys()].sort((x, y) => x - y), out = [];
+  for(let i = 0; i < ks.length; i += 2){
+    const r = {no: no0 + out.length, sheet: '', orders: [], picked: {}, placed: {}, checked: {}, owners: {}, flags: {}, issues: {}, probOk: {}}, src = new Map();
+    ks.slice(i, i + 2).forEach((k, f) => B.get(k).sort((x, y) => x[1].seq - y[1].seq).forEach(([b, o]) => {
+      const slot = f * PER_FACE + (Number(o.seq) - c.base) % c.size + 1, [gs, rest] = scatterGifts(b, o.gift), is = (b.issues || {})[o.seq], pk = (b.probOk || {})[o.seq];
+      src.set(b, (src.get(b) || 0) + 1);
+      r.orders.push({slot, seq: o.seq, id: String(o.id), name: o.name || '', p3: o.p3 || '', note: [o.note, rest && `贈品：${rest}`].filter(Boolean).join('；'), ship: o.ship || b.ship || '', ...(o.prob ? {prob: o.prob} : {}),
+        items: [...(b.items || []).map(it => ({name: it.name, sku: it.sku || '', qty: Number(it.qty) || 0})), ...gs].map((it, j) => ({k: j, ...it}))});
+      if(is) (is.type === 'cancel' ? r.flags : r.issues)[slot] = {...is}; if(pk) r.probOk[slot] = {...pk};
+    }));
+    const q = r.orders.map(o => Number(o.seq)), ss = [...new Set(r.orders.map(o => o.ship))];
+    r.seqFrom = Math.min(...q); r.seqTo = Math.max(...q); r.ship = ss.length === 1 ? ss[0] : ''; r.ships = ss.filter(Boolean);
+    const rd = [...src].filter(([b]) => bState(b).stage === 'wait').map(([b, n]) => ({code: b.code, place: bPicked(b).place, n})); if(rd.length) r.ready = rd;
+    r.scatter = {...st, from: [...src.keys()].map(b => b.code)}; r.scatter.sig = scatterSig(r); r.id = String(r.no).padStart(3, '0'); out.push(r);
+  }
+  return out;
+}
+const scatterMoved = (b, st) => ({n: 0, list: '[]', pick: [], issues: {}, moved: {...st, n: b.n, list: b.list, pick: b.pick || [], issues: b.issues || {}}});
+/* 轉換：docs＝剛讀到的最新批次；回傳要寫的內容。有人剛開始做就丟錯，整個不寫 */
+function scatterPlan(docs, want, c, no0, st){
+  docs.forEach((b, i) => { const why = !b || b.moved ? '已經改過了' : b.list !== want[i].list ? '內容剛剛變了' : scatterWhy(b) || (bState(b).stage !== want[i].stage ? '狀態剛剛變了' : ''); if(why) throw new Error(`批次 ${want[i].code} ${why}，這次沒有改。請重新打開再選一次`); });
+  const rounds = scatterBuild(docs, c, no0, st), n = docs.reduce((a, b) => a + bList(b).length, 0), n2 = rounds.reduce((a, r) => a + r.orders.length, 0);
+  if(n !== n2 || rounds.some(r => new Set(r.orders.map(o => o.slot)).size !== r.orders.length)) throw new Error('單數核對不起來，沒有改');   // 一單都不能少、一格只能一單
+  return {rounds, moved: docs.map(b => [b.id, scatterMoved(b, st)]), n};
+}
+const scatterBack = m => ({n: m.n, list: m.list, pick: m.pick, issues: m.issues});
+const scatterTouched = r => ['picked', 'placed', 'checked', 'owners'].some(f => Object.values(r[f] || {}).some(Boolean)) || scatterSig(r) !== r.scatter.sig;
+function openScatter(){
+  const t = S.task, c = boxCfg(t), m = $('#modal'), sh = $('#sheet');
+  if(!c){ openBoxSet(t); toast('要先開「裝箱設定」，才知道哪一單進哪一箱', 5000); return; }
+  m.hidden = false; const close = `<button class="btn ghost small" id="mClose" style="flex:none">關閉</button>`;
+  if(c.size > PER_FACE){ sh.innerHTML = `<div class="row">一箱 ${c.size} 單，層架一面只有 ${PER_FACE} 格，放不下，不能用這個方式。${close}</div>`; $('#mClose').onclick = () => { m.hidden = true; }; return; }
+  const W = S.batches.map(b => ({b, why: scatterWhy(b), stage: bState(b).stage})), can = W.filter(x => !x.why), no = W.filter(x => x.why && x.why !== '做完了'), sel = new Set(can.filter(x => x.stage === 'pick').map(x => x.b.id));
+  const past = new Map(); S.rounds.filter(r => r.scatter).forEach(r => { const k = r.scatter.at; if(!past.has(k)) past.set(k, []); past.get(k).push(r); });
+  const row = x => `<label class="cpl" style="gap:10px"><input type="checkbox" data-sc="${esc(x.b.id)}" ${sel.has(x.b.id) ? 'checked' : ''} style="width:24px;height:24px;flex:none"><span class="w"><b>${esc(x.b.code)}</b>　${bLive(x.b)} 單・單序 ${bRange(x.b)}・${boxRange(x.b)}<br><small class="muted">${itemsTxt(x.b.items)}</small></span></label>`;
+  const pickL = can.filter(x => x.stage === 'pick'), waitL = can.filter(x => x.stage === 'wait');
+  sh.innerHTML = `<div class="row" style="margin-bottom:6px"><b style="font-size:18px">剩下的批次改用散單播種</b>${close}</div>
+    <div class="banner info"><b>層架一面 ${PER_FACE} 籃＝一箱。</b><div style="font-weight:400">檢查完，整面直接放進同一箱。單序、箱號、標籤都不變。</div></div>
+    ${pickL.length ? `<b>還沒撿的（${pickL.length} 批）</b>${pickL.map(row).join('')}` : ''}
+    ${waitL.length ? `<div style="margin-top:12px"><b>已經撿好、還沒包的（${waitL.length} 批）</b><div class="muted">貨已經整批放好，通常照原本的包比較快。要改的話再勾，貨從原本那堆拿去播種，不用重撿。</div>${waitL.map(row).join('')}</div>` : ''}
+    ${no.length ? `<p class="muted" style="margin:12px 0 0">不能改、請照原本做完：${no.map(x => `${esc(x.b.code)}（${x.why}）`).join('、')}</p>` : ''}
+    ${can.length ? `<div id="scSum" style="margin-top:12px;font-weight:700"></div><button class="btn" id="scGo" style="margin-top:8px">改成散單播種</button>` : '<p>沒有可以改的批次。</p>'}
+    ${past.size ? `<div style="margin-top:16px"><b>改過的</b>${[...past].map(([at, rs]) => { const hit = rs.filter(scatterTouched); return `<div class="cpl"><span class="w">第 ${seqTxt(rs.map(r => r.no))} 波（${esc(whoOf(rs[0].scatter))} ${hhmm(at)}）${hit.length ? `<br><small class="muted">第 ${seqTxt(hit.map(r => r.no))} 波已經有人動過，不能改回批次</small>` : ''}</span>${hit.length ? '' : `<button class="btn ghost small" data-scun="${at}" style="flex:none">改回批次</button>`}</div>`; }).join('')}</div>` : ''}`;
+  $('#mClose').onclick = () => { m.hidden = true; };
+  const chosen = () => can.filter(x => sel.has(x.b.id)), sum = () => { const xs = chosen(), go = $('#scGo'); if(!go) return; go.disabled = !xs.length;
+    const rs = xs.length ? scatterBuild(xs.map(x => x.b), c, 1, {}) : [], bx = [...new Set(rs.flatMap(r => r.orders.map(o => boxNo(o.seq, c))))];
+    $('#scSum').textContent = xs.length ? `${xs.length} 批、${rs.reduce((a, r) => a + r.orders.length, 0)} 單 → ${rs.length} 波，第 ${seqTxt(bx)} 箱（${bx.length} 箱）` : '還沒選批次'; };
+  sum(); sh.querySelectorAll('[data-sc]').forEach(el => el.onchange = () => { el.checked ? sel.add(el.dataset.sc) : sel.delete(el.dataset.sc); sum(); });
+  const run = async (el, f, msg) => { el.disabled = true; el.textContent = '處理中，請不要關掉…'; try{ await f(); m.hidden = true; buzz(60); toast(msg, 4000); }catch(e){ toast('沒有改：' + e.message, 7000); m.hidden = true; } };
+  const go = $('#scGo'); if(go) go.onclick = () => { const xs = chosen(); if(!confirm(`${$('#scSum').textContent}\n\n這幾批會從「批次」移到「散單」，所有人的手機會馬上更新。請先跟現場說一聲，確定要改？`)) return;
+    const st = stamp(); run(go, async () => { const r = await api.scatter(t.id, xs.map(x => ({id: x.b.id, code: x.b.code, list: x.b.list, stage: x.stage})), c, st);
+      api.addLog(t.id, {action: 'scatter', batches: xs.map(x => x.b.code), rounds: r.rounds, n: r.n}).catch(() => {}); S.ttab[t.id] = 'loose'; S.bid = null; S.view = 'task'; render(); }, '已改成散單，撿貨 → 播種 → 檢查'); };
+  sh.querySelectorAll('[data-scun]').forEach(el => el.onclick = () => { if(!confirm('把這幾波改回原本的批次？')) return; run(el, async () => { await api.unscatter(t.id, Number(el.dataset.scun)); api.addLog(t.id, {action: 'unscatter', at0: Number(el.dataset.scun)}).catch(() => {}); S.ttab[t.id] = 'batch'; render(); }, '已改回批次'); });
+}
+/* 層架一面剛好是一箱：標出箱號；檢查畫面直接寫能不能封 */
+function faceBox(r, f, lite){
+  const c = boxCfg(S.task); if(!c) return null;
+  const nos = [...new Set((r.orders || []).filter(o => faceOf(o.slot) === f).map(o => boxNo(o.seq, c)))]; if(nos.length !== 1) return null; if(lite) return {no: nos[0]};
+  const x = boxes().get(nos[0]), p = x.parts.find(q => q.r === r), rest = x.parts.filter(q => q.r !== r && q.n); return {no: x.no, x, p, rest};
+}
+function faceBoxHtml(r, f){
+  const v = faceBox(r, f); if(!v) return ''; const {x, p, rest} = v, more = rest.length ? `箱子裡還要有：${rest.map(q => `${esc(q.name)} ${q.n} 包${q.done === q.n ? '（包好了，到待合箱區拿）' : '（還沒包好）'}`).join('、')}` : '';
+  const say = x.key === 'sealed' ? '✓ 已封箱' : x.key === 'alert' ? `⚠ 封箱後有變動，${esc(boxAlertTxt(x))}` : p.done < p.n ? `這一面檢查好 ${p.done}/${p.n} 籃` : p.n ? `這一面 ${p.n} 籃都好了，全部放進第 ${x.no} 箱` : '這一面沒有要裝的';
+  return `<div class="banner ${x.key === 'alert' ? 'cancel' : p.n && p.done === p.n ? 'ok' : 'info'}" data-bx="${x.no}" style="font-size:16px;margin:6px 0;cursor:pointer">📦 第 ${x.no} 箱：${say}${more ? `<div style="font-weight:400">${more}</div>` : ''}${x.key === 'ready' || x.key === 'ask' ? `<div class="btn small" style="margin-top:6px;text-align:center">${me.guest || me.viewer ? '看這一箱' : '數包數、封箱'}</div>` : ''}</div>`;
+}
 
 /* 交接：貨放哪裡（選填，v2026-12-28-1）。go() 成功才存位置 */
 function openBatchPlace(b, w, btn, go, alt){
@@ -1824,6 +1948,7 @@ function taskMenu(t){
       <button class="btn ghost" id="staffXls">下載人員統計 Excel</button>
       ${t.statsAt ? `<p class="muted" style="margin:0">上次：${esc(statsText(t))}</p>` : ''}
       ${mine ? `<button class="btn ghost" id="guestQr">👷 臨時人員 QR Code</button>` : ''}
+      ${mine && (S.batches.length || S.rounds.some(r => r.scatter)) ? '<button class="btn ghost" id="scOpen">剩下的批次改用散單播種（一面 25 籃＝一箱）</button>' : ''}
       ${mine ? `<button class="btn ghost" id="boxSet">📦 裝箱設定（每幾單裝一箱）${boxCfg(t) ? '・已開啟' : ''}</button>` : ''}
       ${mine ? `<button class="btn ghost" id="closeTask">${t.status === 'closed' ? '重新開啟這個任務' : '結束這個任務'}</button>
       <p class="muted" style="margin:0">結束後就不會出現在大家的清單（勾「顯示已結束」仍可查看）。</p>
@@ -1832,6 +1957,7 @@ function taskMenu(t){
       <button class="btn ghost" id="mClose">關閉</button></div>`;
   const close = () => { m.hidden = true; };
   $('#mClose').onclick = close;
+  const sc0 = $('#scOpen'); if(sc0) sc0.onclick = () => openScatter();
   const bs0 = $('#boxSet'); if(bs0) bs0.onclick = () => openBoxSet(t);
   const gq = $('#guestQr'); if(gq) gq.onclick = () => guestSheet(t);
   $('#staffXls').onclick = async e => { const b = e.target; b.disabled = true; try{ await downloadStaffStats(t, [...S.rounds, ...S.batches]); }catch(err){ toast('下載失敗：' + err.message, 5000); } b.disabled = false; };
@@ -1862,7 +1988,7 @@ function taskMenu(t){
 function waveCard(r){
   const w = waveState(r), nf = Object.keys(r.flags || {}).length, ppl = activePeople(r);
   return `<div class="item ${w.key === 'done' ? 'done' : ''}" data-r="${esc(r.id)}"><div class="main">
-        <div class="t">第 ${r.no} 波${shipLabel(r) ? '・' + esc(shipLabel(r)) : ''}${r.sheet && r.sheet !== shipOf(r) ? '・' + esc(r.sheet) : ''}</div>
+        <div class="t">第 ${r.no} 波${shipLabel(r) ? '・' + esc(shipLabel(r)) : ''}${r.sheet && r.sheet !== shipOf(r) ? '・' + esc(r.sheet) : ''}${r.scatter ? '・<span class="pill">一面一箱</span>' : ''}</div>
         <div class="s">單序 ${r.seqFrom}–${r.seqTo}・${(r.orders || []).length} 籃${boxRange(r) ? `・${boxRange(r)}` : ''}${probsOf(r).length ? '・' + probPill(r) : ''}${nf ? `・<span class="pill warn">${nf} 異動</span>` : ''}${w.issues ? `・<span class="pill warn">${w.issues} 問題</span>` : ''}${w.held ? `・<span class="pill">${w.held} 保留</span>` : ''}${ppl.length ? `・👤 ${esc(ppl.join('、'))}` : ''}</div>
         <div class="bar"><i style="width:${w.pct}%"></i></div></div>
         <span class="pill ${w.cls}" style="flex:none">${w.label}</span></div>`;
@@ -2028,6 +2154,7 @@ function renderRound(app, r){
     const ps = pickList(r), pk = pickStat(r);
     const less = p => [p.pri && `優先 ${p.pri}`, p.cancel && `取消 ${p.cancel}`, p.placed && `已配籃 ${p.placed}`].filter(Boolean);
     body = (pk.done ? '<div class="banner ok">這一波的商品都撿齊了 👍 切到「播種・商品」開始配。</div>' : '')
+      + (r.ready ? `<div class="banner note" id="scReady" style="margin:0 0 10px">這些貨已經撿好，不用重撿：${r.ready.map(x => `批次 ${esc(x.code)}（${x.n} 單${x.place ? `，放在 ${esc(x.place)}` : ''}）`).join('、')}。先從那裡拿，再去架上拿不夠的。</div>` : '')
       + `<p class="muted" style="margin:0 0 8px">先把這一波要的商品撿齊：撿齊一種就點一下打勾，大家都看得到。右邊數字是<b>還要撿的件數</b>，已扣掉優先、取消的訂單和已經放進籃子的。數量不夠的話照撿，配完到「檢查」回報缺件。</p>`
       + `<ul class="lines">${ps.map((p, i) => { const pd = pickedOf(r, p.key), ls = less(p);
         if(!p.need) return `<li class="put" style="opacity:.5;cursor:default"><span class="ck">－</span><span class="n">${esc(p.name)}<br><span class="muted">不用撿：共 ${p.all}，${esc(ls.join('、'))}</span></span><span class="q">0</span></li>`;
@@ -2089,20 +2216,21 @@ function renderRound(app, r){
   app.querySelectorAll('.cell[data-slot]').forEach(el => el.onclick = () => { S.slot = Number(el.dataset.slot); S.view = S.mode === 'check' ? 'check' : 'slot'; render(); window.scrollTo(0, 0); });
   app.querySelectorAll('[data-cs]').forEach(el => el.onclick = () => { S.slot = Number(el.dataset.cs); S.view = 'check'; render(); window.scrollTo(0, 0); });
   const fb = $('#findBtn'); if(fb) fb.onclick = () => openFindSheet();
+  bindBoxes(app);
 }
 // 層架圖：A 面、B 面各 5×5
 function gridHtml(r, cellOf){
   const used = Math.max(...(r.orders || []).map(o => o.slot), 0), mix = mixedShip(r);
   const shp = slot => { if(!mix) return ''; const o = (r.orders || []).find(x => x.slot === slot), v = o && shipO(r, o); return v ? `<span class="shp">${esc(v)}</span>` : ''; };
   const faces = used > PER_FACE ? ['A','B'] : ['A'];
-  return faces.map(f => {
+  return (r.scatter ? '<p class="muted" style="margin:0 0 8px">一面＝一箱，籃號照箱子裡的順序。<b>空的格子不用放</b>，那一單已經包好，或在別的批次、散單裡。</p>' : '') + faces.map(f => {
     const base = f === 'A' ? 0 : PER_FACE;
     let cells = '';
     for(let i = 1; i <= PER_FACE; i++){
       const slot = base + i, c = cellOf(slot);
       cells += `<div class="cell ${c.cls}${c.pri ? ' pri' : ''}" ${c.click ? `data-slot="${slot}"` : ''}><span class="no">${slot}</span>${shp(slot)}<span class="q">${esc(c.q)}</span>${c.tag ? `<span class="tag">${esc(c.tag)}</span>` : ''}</div>`;
     }
-    return `<div class="face"><h3>${f} 面（${base + 1}～${base + PER_FACE}，最上層左邊開始）</h3><div class="grid">${cells}</div></div>`;
+    return `<div class="face"><h3>${f} 面（${base + 1}～${base + PER_FACE}，最上層左邊開始）${(v => v ? `　<b class="fbx">📦 第 ${v.no} 箱</b>` : '')(faceBox(r, f, true))}</h3>${S.mode === 'check' && S.view === 'round' ? faceBoxHtml(r, f) : ''}<div class="grid">${cells}</div></div>`;
   }).join('');
 }
 
@@ -2509,7 +2637,7 @@ const STAT_NOTES = ['【怎麼看這份統計】',
 /* mark：下載後在任務記 statsAt／statsBy／statsByName（v2026-12-03-6），自動刪除的提示才知道有人下載過；刪除前下載那一次不用記 */
 async function downloadStaffStats(t, all, mark = true){
   await loadXlsx();
-  const bs = all.filter(isBatch), rounds = all.filter(r => !isBatch(r));   // 批次另外一個分頁（v2026-12-03-2）
+  const bs = all.filter(b => isBatch(b) && (!b.moved || (b.picked || {}).done)).map(b => b.moved ? {...b, ...scatterBack(b.moved), code: `${b.code}（改散單）`, _l: null} : b), rounds = all.filter(r => !isBatch(r));   // 批次另外一個分頁（v2026-12-03-2）
   const P = new Map();   // email → 統計
   // 臨時人員每次重新報到都是新帳號：同名的合併成一列；員工帳號不合併
   const pk = samePk;
