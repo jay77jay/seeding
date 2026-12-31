@@ -272,7 +272,7 @@ body.gdMin main{padding-bottom:90px}
    v2026-12-31-2 裝箱（現場領取每 N 單一箱）：任務 boxing、boxSeal，見「裝箱」段落。
    v2026-12-31-3 剩餘批次改散單播種（一面 25 籃＝一箱）：批次 moved、波次 scatter／ready，見「剩餘批次改散單播種」段落。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-31-4';
+const SEED_VERSION = '2026-12-31-5';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -293,7 +293,7 @@ const api = DEMO ? demoApi() : fireApi();
 const ALL_WH = ['松江倉','承德倉','信義倉','東門倉','汐止倉','南京倉','中和倉'];   // 訪客可以看任何倉（規則允許讀全部播種任務）
 /* v2026-11-30-11 訪客（me.viewer）只能看：所有寫入一律擋下（規則也會擋，這裡先擋免得畫面先變了又跳回） */
 const VIEWER_MSG = '訪客只能看，不能修改';
-['join', 'updateRound', 'mark', 'updateTask', 'sealBox', 'scatter', 'unscatter', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setGuestPick', 'setSettings', 'addLog', 'deleteTask', 'savePushSub', 'sendPush', 'savePackEntry', 'deletePackEntry', 'setPackStatus', 'setPackSettings', 'saveRepSetting', 'repSend', 'repUndo'].forEach(k => {
+['join', 'updateRound', 'mark', 'updateTask', 'sealBox', 'scatter', 'unscatter', 'realign', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setGuestPick', 'setSettings', 'addLog', 'deleteTask', 'savePushSub', 'sendPush', 'savePackEntry', 'deletePackEntry', 'setPackStatus', 'setPackSettings', 'saveRepSetting', 'repSend', 'repUndo'].forEach(k => {
   const f = api[k]; if(f) api[k] = (...a) => me && me.viewer ? Promise.reject(new Error(VIEWER_MSG)) : f(...a);
 });
 
@@ -420,6 +420,17 @@ function fireApi(){
         P.rounds.forEach(({id, ...r}) => tx.set(R.doc(id), r)); P.moved.forEach(([id, p]) => tx.update(R.doc(id), p));
         tx.update(T(taskId), {rounds: FV.increment(P.rounds.length), orders: FV.increment(P.n), batches: FV.increment(-P.moved.length), batchOrders: FV.increment(-P.n)});
         return {rounds: P.rounds.map(r => r.no), n: P.n};
+      });
+    },
+    async realign(taskId, ids, c){
+      if(navigator.onLine === false) throw new Error(OFFLINE_MSG);
+      const R = T(taskId).collection('rounds'), qs = await R.get({source: 'server'}), no0 = Math.max(0, ...qs.docs.map(d => d.data()).filter(x => x.kind !== 'batch').map(x => Number(x.no) || 0)) + 1, L = T(taskId).collection('log').doc();
+      return db.runTransaction(async tx => {
+        const now = boxCfg((await tx.get(T(taskId))).data()), ds = await Promise.all(ids.map(i => tx.get(R.doc(i)))); if(!now || now.size !== c.size || now.base !== c.base) throw new Error('裝箱設定剛剛改過'); if(ds.some(d => !d.exists)) throw new Error('別人剛剛改過，請再試一次');
+        const P = realignPlan(ds.map(d => ({id: d.id, ...d.data()})), c, no0), have = new Set(ids);
+        for(const d of await Promise.all(P.set.filter(r => !have.has(r.id)).map(r => tx.get(R.doc(r.id))))) if(d.exists) throw new Error('別人剛剛改過，請再試一次');
+        P.set.forEach(({id, ...r}) => tx.set(R.doc(id), r)); P.del.forEach(i => tx.delete(R.doc(i)));
+        tx.set(L, {action: 'realign', ids, backup: JSON.stringify(P.backup), at: Date.now(), by: me.email, byName: me.name}); if(P.dn) tx.update(T(taskId), {rounds: FV.increment(P.dn)});
       });
     },
     async unscatter(taskId, at){
@@ -568,6 +579,8 @@ function demoApi(){
     async updateTask(tid, patch){ if(!['demo', 'demobig'].includes(tid)) throw new Error('not-found'); const t = pick(tid)[0]; Object.entries(patch).forEach(([k, v]) => setPath(t, k, v)); emit(); },
     async scatter(tid, want, c, st){ const [t, rs] = pick(tid), P = scatterPlan(want.map(w => { const x = rs.find(r => r.id === w.id); return x && JSON.parse(JSON.stringify({...x, _l: undefined})); }), want, c, Math.max(0, ...rs.filter(x => x.kind !== 'batch').map(x => x.no)) + 1, st);
       P.moved.forEach(([id, p]) => { const x = rs.find(r => r.id === id); Object.assign(x, p); delete x._l; }); rs.push(...JSON.parse(JSON.stringify(P.rounds))); t.rounds += P.rounds.length; t.orders += P.n; t.batches -= P.moved.length; t.batchOrders -= P.n; emit(); return {rounds: P.rounds.map(r => r.no), n: P.n}; },
+    async realign(tid, ids, c){ const [t, rs] = pick(tid), P = realignPlan(rs.filter(r => ids.includes(r.id)).map(r => JSON.parse(JSON.stringify(r))), c, Math.max(0, ...rs.filter(x => x.kind !== 'batch').map(x => x.no)) + 1);
+      P.set.forEach(x => { const i = rs.findIndex(r => r.id === x.id); if(i < 0) rs.push(x); else rs[i] = x; }); P.del.forEach(i => rs.splice(rs.findIndex(r => r.id === i), 1)); t.rounds += P.dn; window.__demoBackup = P.backup; emit(); },
     async unscatter(tid, at){ const [t, rs] = pick(tid), L = rs.filter(r => r.scatter && r.scatter.at === at), B = rs.filter(r => r.moved && r.moved.at === at); if(L.some(scatterTouched)) throw new Error('已經有人開始做了，不能改回批次');
       B.forEach(b => { Object.assign(b, scatterBack(b.moved)); delete b.moved; delete b._l; }); L.forEach(r => rs.splice(rs.indexOf(r), 1)); const n = L.reduce((a, r) => a + r.orders.length, 0); t.rounds -= L.length; t.orders -= n; t.batches += B.length; t.batchOrders += n; emit(); },
     async sealBox(tid, no, val, prevAt){ const t = pick(tid)[0], cur = (t.boxSeal || {})[no] || null; if((cur ? cur.at : 0) !== (prevAt || 0)) return cur || {gone: 1}; setPath(t, `boxSeal.${no}`, val); emit(); return null; },
@@ -1261,6 +1274,7 @@ function renderTask(app){
   app.querySelectorAll('[data-b]').forEach(el => el.onclick = () => openBatch(el.dataset.b));
   app.querySelectorAll('[data-bf]').forEach(el => el.onclick = () => { S.bf[t.id] = el.dataset.bf; render(); });
   app.querySelectorAll('[data-tt]').forEach(el => el.onclick = () => { S.ttab[t.id] = el.dataset.tt; render(); window.scrollTo(0, 0); });
+  const ra = $('#raBtn'); if(ra) ra.onclick = openRealign;
   const sb = $('#scBtn'); if(sb) sb.onclick = openScatter;
   const pa = $('#probAll'); if(pa) pa.onclick = probAll;
   if(!me.guest) $('#taskMore').onclick = () => taskMenu(t);
@@ -1688,6 +1702,36 @@ const boxSheet = (t, rs, bs) => [['箱號', '單序起', '單序迄', '這個任
    新波次：一般散單格式＋scatter{at（同一次轉換的代號）,by,byName,from[批次代號],sig（剛轉好的樣子，復原前比對有沒有人動過）}、ready[{code,place,n}]（貨已經撿好的批次）
    原批次：n 0、list '[]'、pick []、issues {}，原本的內容收進 moved{at,by,byName,n,list,pick,issues}；舊版手機只會看到一批 0 單，不會重複包。
    全部在同一個 transaction：有人剛好開始撿或包，就整個不轉。復原＝新波次都還沒人動過才可以。 */
+/* 原本的散單重排（v2026-12-31-5）：單序從箱子中間開始排的波次，整波還沒人動過才能重排成一面一箱。
+   箱子的另一半如果在別的「一面一箱」波次、而且也沒人動過，就併到那一面（那一面本來就空著），不用合箱；否則自己佔一面。
+   波號沿用原本的，由小排到大；不夠用才加新波號，多出來的刪掉。重排前的樣子整份存在 log（action realign，backup），要救回來從那裡還原。 */
+const waveIdle = r => !['picked', 'placed', 'checked', 'owners'].some(f => Object.values(r[f] || {}).some(Boolean));
+function realignPlan(docs, c, no0){
+  const bad = docs.filter(r => !waveIdle(r)); if(bad.length) throw new Error(`第 ${seqTxt(bad.map(r => r.no))} 波剛剛有人開始做了，這次沒有改`);
+  const nosOf = (r, f) => [...new Set(r.orders.filter(o => faceOf(o.slot) === f).map(o => boxNo(o.seq, c)))], mixed = docs.filter(r => ['A', 'B'].some(f => nosOf(r, f).length > 1)).sort((a, b) => a.no - b.no), hosts = docs.filter(r => !mixed.includes(r));
+  if(!mixed.length) throw new Error('沒有需要重排的波次，可能別人已經排好了');
+  const idx = q => (Number(q) - c.base) % c.size + 1, B = new Map(); mixed.forEach(r => r.orders.forEach(o => { const n = boxNo(o.seq, c); if(!B.has(n)) B.set(n, []); B.get(n).push([r, o]); }));
+  const build = (r, xs) => { const x = {...r, orders: [], flags: {}, issues: {}, probOk: {}, picked: {}, placed: {}, checked: {}, owners: {}};
+    xs.forEach(([from, o, face]) => { const slot = face * PER_FACE + idx(o.seq); x.orders.push({...o, slot, ship: o.ship || from.ship || ''}); ['flags', 'issues', 'probOk'].forEach(f => { const v = (from[f] || {})[o.slot]; if(v) x[f][slot] = v; }); });
+    x.orders.sort((a, b) => a.slot - b.slot); const q = x.orders.map(o => Number(o.seq)), ss = [...new Set(x.orders.map(o => o.ship))]; return {...x, seqFrom: Math.min(...q), seqTo: Math.max(...q), ship: ss.length === 1 ? ss[0] : '', ships: ss.filter(Boolean)}; };
+  const set = [], used = new Set();
+  hosts.forEach(h => { const add = [0, 1].flatMap(i => { const n = nosOf(h, 'AB'[i])[0], xs = n && !used.has(n) ? B.get(n) : null; if(!xs) return []; used.add(n); B.delete(n); return xs.map(([r, o]) => [r, o, i]); });
+    if(add.length){ const x = build(h, [...h.orders.map(o => [h, o, faceOf(o.slot) === 'A' ? 0 : 1]), ...add]); if(x.scatter) x.scatter = {...x.scatter, sig: ''}; set.push(x); } });   // 併進別的單之後就不能再改回批次
+  const ks = [...B.keys()].sort((a, b) => a - b), pool = mixed.slice();
+  for(let i = 0, extra = 0; i < ks.length; i += 2){ const xs = ks.slice(i, i + 2).flatMap((k, f) => B.get(k).map(([r, o]) => [r, o, f])), old = pool.shift(), no = old ? old.no : no0 + extra++;
+    set.push(build({...(old || {...mixed[0], id: String(no).padStart(3, '0')}), no, realign: 1}, xs)); }
+  const del = pool.map(r => r.id), key = rs => rs.flatMap(r => r.orders.map(o => o.seq + '|' + o.id + '|' + JSON.stringify(o.items))).sort().join('\n'), touched = [...mixed, ...hosts.filter(h => set.some(x => x.id === h.id))];
+  if(key(set) !== key(touched) || set.some(r => new Set(r.orders.map(o => o.slot)).size !== r.orders.length || ['A', 'B'].some(f => nosOf(r, f).length > 1))) throw new Error('單數核對不起來，沒有改');   // 一單、一件都不能變
+  return {set, del, backup: touched, dn: set.filter(x => !touched.some(t => t.id === x.id)).length - del.length};
+}
+async function openRealign(){
+  const t = S.task, c = boxCfg(t), idle = S.rounds.filter(waveIdle), mixed = S.rounds.filter(boxMixed), go = mixed.filter(waveIdle), busy = mixed.filter(r => !waveIdle(r)); if(!c || c.size > PER_FACE) return;
+  if(!go.length) return toast('這些波都已經有人開始做，不能重排，請照籃子上的箱號分開裝', 5000);
+  const ids = [...go, ...idle.filter(r => !boxMixed(r) && [...boxes().values()].some(x => x.parts.some(p => p.r === r) && x.parts.some(p => go.includes(p.r))))].map(r => r.id);
+  if(!confirm(`把第 ${seqTxt(go.map(r => r.no))} 波重排成一面一箱？\n\n單序、箱號、標籤都不變，只換籃號。已經照舊籃號放在層架上的東西要先清掉。${busy.length ? `\n\n第 ${seqTxt(busy.map(r => r.no))} 波已經有人開始，不會動。` : ''}`)) return;
+  const b = $('#raBtn'); if(b){ b.disabled = true; b.textContent = '處理中，請不要關掉…'; }
+  try{ await api.realign(t.id, ids, c); buzz(60); toast('重排好了，一面就是一箱', 4000); }catch(e){ toast('沒有改：' + e.message, 7000); } render();
+}
 const liveBatch = r => isBatch(r) && !r.moved;
 function scatterWhy(b){   // 不能轉的原因，可以轉就回空字串
   const w = bState(b); if(w.fin) return '做完了'; if(w.stage === 'packing') return '已經有人在包';
@@ -2018,7 +2062,7 @@ function bigOverview(t){
       ${next ? `<button class="btn" id="nextWave" data-r="${esc(next.r.id)}" style="margin-top:10px">開始下一波：第 ${next.r.no} 波</button>` : ''}
       <input type="search" id="tq" value="${esc(S.q)}" placeholder="搜尋波號、單序、訂單編號、收件人" style="width:100%;margin-top:10px;padding:10px;font-size:16px;border:1px solid var(--line);border-radius:8px">
       <div class="hits list" id="hits" style="margin-top:8px">${searchHits(S.q)}</div></div>
-    ${two ? `<div class="banner ok" id="boxFirst" style="margin:12px 0 0">${todo.length ? `先做「一面一箱」的：第 ${seqTxt(todo.map(x => x.r.no))} 波<div style="font-weight:400">檢查完，整面直接放進同一箱。</div>` : '「一面一箱」的都開始做了'}</div>` : ''}${grp(two ? '✅ 一面一箱：進行中與接下來' : '進行中與接下來', [...act, ...todo.slice(0, Math.max(0, BIG_SHOW - act.length))], true)}${grp(two ? '✅ 一面一箱：其他未開始' : '其他未開始', todo.slice(Math.max(0, BIG_SHOW - act.length)), false)}${mixT.length ? `<div class="banner pri" id="boxLater" style="margin:14px 0 0">⚠ 後面再做：第 ${seqTxt(mixT.map(x => x.r.no))} 波，一面不是一箱<div style="font-weight:400">一面的籃子要分好幾箱，照每一格寫的箱號分開裝。</div></div>${grp('⚠ 一面分好幾箱', mixT, false)}` : ''}${grp('已完成', done, false)}`;
+    ${!two && todo.some(x => boxMixed(x.r)) && canUndoOthers() && !me.guest ? '<button class="btn ghost" id="raBtn" style="margin:12px 0 0">一面分好幾箱：重排成一面一箱（單序、標籤不變）</button>' : ''}${two ? `<div class="banner ok" id="boxFirst" style="margin:12px 0 0">${todo.length ? `先做「一面一箱」的：第 ${seqTxt(todo.map(x => x.r.no))} 波<div style="font-weight:400">檢查完，整面直接放進同一箱。</div>` : '「一面一箱」的都開始做了'}</div>` : ''}${grp(two ? '✅ 一面一箱：進行中與接下來' : '進行中與接下來', [...act, ...todo.slice(0, Math.max(0, BIG_SHOW - act.length))], true)}${grp(two ? '✅ 一面一箱：其他未開始' : '其他未開始', todo.slice(Math.max(0, BIG_SHOW - act.length)), false)}${mixT.length ? `<div class="banner pri" id="boxLater" style="margin:14px 0 0">⚠ 後面再做：第 ${seqTxt(mixT.map(x => x.r.no))} 波，一面不是一箱<div style="font-weight:400">一面的籃子要分好幾箱，照每一格寫的箱號分開裝。</div>${canUndoOthers() && !me.guest ? '<button class="btn ghost" id="raBtn" style="margin-top:8px">重排成一面一箱（單序、標籤不變）</button>' : ''}</div>${grp('⚠ 一面分好幾箱', mixT, false)}` : ''}${grp('已完成', done, false)}`;
 }
 const fmtN = n => Number(n).toLocaleString('en-US');
 /* 搜尋：「66波」「第66波」找波號；數字找單序／訂單編號；文字找收件人。最多列 20 筆 */
@@ -2234,7 +2278,7 @@ function gridHtml(r, cellOf){
   const used = Math.max(...(r.orders || []).map(o => o.slot), 0), mix = mixedShip(r);
   const shp = slot => { if(!mix) return ''; const o = (r.orders || []).find(x => x.slot === slot), v = o && shipO(r, o); return v ? `<span class="shp">${esc(v)}</span>` : ''; };
   const faces = used > PER_FACE ? ['A','B'] : ['A'];
-  return (r.scatter ? '<p class="muted" style="margin:0 0 8px">一面＝一箱，籃號照箱子裡的順序。<b>空的格子不用放</b>，那一單已經包好，或在別的批次、散單裡。</p>' : '') + faces.map(f => {
+  return (r.scatter || r.realign ? '<p class="muted" style="margin:0 0 8px">一面＝一箱，籃號照箱子裡的順序。<b>空的格子不用放</b>，那一單已經包好，或在別的批次、散單裡。</p>' : '') + faces.map(f => {
     const base = f === 'A' ? 0 : PER_FACE, sp = faceSplit(r, f), bn = new Map(sp.length > 1 ? sp.flatMap(([n, xs], i) => xs.map(x => [x, `<span class="bxn b${i % 2}">${n}箱</span>`])) : []);
     let cells = '';
     for(let i = 1; i <= PER_FACE; i++){

@@ -31,10 +31,17 @@ let pass = 0, fail = 0; const ok = (n, c, x = '') => { if(c){ pass++; console.lo
     const one = L.find(x => x.no === 2), id = '002', key = one.orders[0].slot + '_0'; await real.mark('t1', id, [{f: 'placed', k: key, val: st(20)}]); out.touched = await real.unscatter('t1', at).then(() => 'x', e => e.message);
     await real.mark('t1', id, [{f: 'placed', k: key, val: null}]); out.un = await real.unscatter('t1', at).then(() => 'ok', e => e.message); out.back = S(await all()) === before; out.cnt2 = await cnt();
     const v = {...st(30), n: 25, skip: [], size: 25, base: 1}, s2 = await Promise.all([real.sealBox('t1', 3, v, 0), real.sealBox('t1', 3, {...v, by: 'b'}, 0)]); out.seal = s2.filter(Boolean).length; out.open = await real.sealBox('t1', 3, null, 30); out.sealed = (await T.get()).data().boxSeal[3];
+    // 重排：照受取實況，散單第 1～15 波（3239–3952）＋第 42 波（129、130 箱）
+    for(const d of (await RR.get()).docs) await d.ref.delete(); const os = (a, z, s0) => Array.from({length: z - a + 1}, (_, i) => ({slot: s0 + i, seq: a + i, id: '9' + (a + i), name: '王', p3: '1', note: '', ship: '自取', items: [{k: 0, name: 'T', sku: 'S' + i % 7, qty: 1}]})), W = (no, o, x = {}) => ({no, orders: o, ship: '自取', ships: ['自取'], sheet: '', seqFrom: o[0].seq, seqTo: o.at(-1).seq, placed: {}, flags: {}, ...x});
+    for(let i = 1; i <= 15; i++) await RR.doc(String(i).padStart(3, '0')).set(W(i, os(3239 + (i - 1) * 50, Math.min(3952, 3238 + i * 50), 1))); await RR.doc('042').set(W(42, os(3201, 3238, 1), {scatter: {at: 1, sig: 'x', from: []}})); await T.update({rounds: 16});
+    const ids = [...Array.from({length: 15}, (_, i) => String(i + 1).padStart(3, '0')), '042'], b0 = await all(), ra = await Promise.allSettled([real.realign('t1', ids, c), real.realign('t1', ids, c)]), b1 = Object.values(await all()), sq = b1.flatMap(r => r.orders.map(o => o.seq));
+    const fc = b1.flatMap(r => [0, 1].map(f => new Set(r.orders.filter(o => (o.slot > 25) == f).map(o => Math.floor((o.seq - 1) / 25) + 1)).size)), lg = (await T.collection('log').get()).docs.map(d => d.data()).filter(x => x.action === 'realign');
+    out.ra = [ra.filter(x => x.status === 'fulfilled').length, b1.length, sq.length, new Set(sq).size, Math.max(...fc), lg.length, (await T.get()).data().rounds].join(); out.bk = S(Object.fromEntries(JSON.parse(lg[0].backup).map(({id, ...r}) => [id, r]))) === S(b0); out.why = ra.map(x => x.reason ? x.reason.message : 'ok').join('|');
     return out;
   }, PORT);
   ok('有一批剛好開始撿：全部不寫', /B10 有人正在撿/.test(r.busy) && r.same, r.busy); ok('兩個人同時按：只成功一次', r.two.filter(x => x === 'fulfilled').length === 1, r.two.join(' | ')); console.log('  1,980 單耗時', r.ms, 'ms');
   ok('1,980 單一單不少、不重複，取消帶過去（1 波原有＋40 波）', r.n === '41,1980,1980,1', r.n); ok('任務數字', r.cnt === '41,1985,0,0', r.cnt); ok('原批次清空', r.empty);
   ok('有人動過不能改回', /已經有人開始做了/.test(r.touched), r.touched); ok('取消打勾後可以改回，內容跟原來一樣', r.un === 'ok' && r.back && r.cnt2 === '1,5,60,1980', r.un + r.cnt2); ok('兩人同時封箱：只算先封的；可以拆箱', r.seal === 1 && r.open === null && r.sealed === null, JSON.stringify(r));
+  ok('重排：兩人同時按只成功一次、16 波 752 單不變、每面最多一箱', r.ra === '1,16,752,752,1,1,16', r.ra + r.why); ok('備份跟重排前一模一樣', r.bk);
   console.log(pass + ' 通過，' + fail + ' 失敗'); await browser.close(); process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
