@@ -272,8 +272,11 @@ body.gdMin main{padding-bottom:90px}
      撿貨 picked.hp_<帳號>＝{by,byName,at,over?} 一起撿／接手（臨時人員的 key 用 uid，firestore.rules 只准寫自己那個）；picked.done.proxy＝沒撿、只是幫忙按。多人撿貨不分件數。
    v2026-12-31-2 裝箱（現場領取每 N 單一箱）：任務 boxing、boxSeal，見「裝箱」段落。
    v2026-12-31-3 剩餘批次改散單播種（一面 25 籃＝一箱）：批次 moved、波次 scatter／ready，見「剩餘批次改散單播種」段落。
+   v2026-12-31-10 客戶進度（主管＝任務發布者、Hub 管理員）：seeding_reports/{taskId}＝{taskId, taskName, project, wh, owner（任務發布者）, v（版本號，存檔時核對）, updatedAt/By,
+     days{ 'YYYY-MM-DD': {cum（回報累計）, actual（當時實際包好的累計）, picked（撿好還沒包）, total, eta, note, by, byName, at} }, hist[{day, from, to, by, byName, at}]（最近 100 次修改；to:null＝刪除）}。
+     本日數＝這個節點的 cum − 前一個節點的 cum，不另外存。不跟任務一起刪。給客戶的文字只在 progText 一個地方。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-31-9';
+const SEED_VERSION = '2026-12-31-10';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -294,7 +297,7 @@ const api = DEMO ? demoApi() : fireApi();
 const ALL_WH = ['松江倉','承德倉','信義倉','東門倉','汐止倉','南京倉','中和倉'];   // 訪客可以看任何倉（規則允許讀全部播種任務）
 /* v2026-11-30-11 訪客（me.viewer）只能看：所有寫入一律擋下（規則也會擋，這裡先擋免得畫面先變了又跳回） */
 const VIEWER_MSG = '訪客只能看，不能修改';
-['join', 'updateRound', 'mark', 'updateTask', 'sealBox', 'scatter', 'unscatter', 'realign', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setGuestPick', 'setSettings', 'addLog', 'deleteTask', 'savePushSub', 'sendPush', 'savePackEntry', 'deletePackEntry', 'setPackStatus', 'setPackSettings', 'saveRepSetting', 'repSend', 'repUndo'].forEach(k => {
+['join', 'updateRound', 'mark', 'updateTask', 'sealBox', 'scatter', 'unscatter', 'realign', 'saveLocGroup', 'addFix', 'updateFix', 'setWhPref', 'createInvite', 'setInviteActive', 'setGuestPick', 'setSettings', 'addLog', 'deleteTask', 'savePushSub', 'sendPush', 'savePackEntry', 'deletePackEntry', 'setPackStatus', 'setPackSettings', 'saveRepSetting', 'repSend', 'repUndo', 'saveProgress'].forEach(k => {
   const f = api[k]; if(f) api[k] = (...a) => me && me.viewer ? Promise.reject(new Error(VIEWER_MSG)) : f(...a);
 });
 
@@ -512,6 +515,10 @@ function fireApi(){
     pinProc(cid, name, on){ return db.collection('pack_proc_pins').doc(cid).set({names: on ? FV.arrayUnion(name) : FV.arrayRemove(name), updatedAt: Date.now(), updatedBy: me.email}, {merge: true}); },
     setPackSettings(patch){ return db.collection('pack_settings').doc('config').set(patch, {merge: true}); },
     ...reportApi(db),   // 今日回報（試算）
+    // 客戶進度（v2026-12-31-10）：打開時讀一筆；存檔用 transaction 核對版本號，別人先改過就不蓋掉
+    async getProgress(tid){ const d = await db.collection('seeding_reports').doc(tid).get({source: 'server'}); return d.exists ? d.data() : null; },
+    saveProgress(tid, meta, day, node, v){ const ref = db.collection('seeding_reports').doc(tid);
+      return db.runTransaction(async tx => { const d = await tx.get(ref), x = progApply(d.exists ? d.data() : null, meta, day, node, v); tx.set(ref, x); return x; }); },
   };
 }
 
@@ -589,6 +596,8 @@ function demoApi(){
     async addLog(){},
     async getRounds(tid){ return pick(tid)[1].map(r => JSON.parse(JSON.stringify(r))); },
     async deleteTask(tid){ pick(tid)[0].deleted = true; emit(); },
+    async getProgress(tid){ const x = (window.__demoProg = window.__demoProg || {})[tid]; return x ? JSON.parse(JSON.stringify(x)) : null; },
+    async saveProgress(tid, meta, day, node, v){ const P = window.__demoProg = window.__demoProg || {}; P[tid] = JSON.parse(JSON.stringify(progApply(P[tid] || null, meta, day, node, v))); return JSON.parse(JSON.stringify(P[tid])); },
     watchLocs(wh, cb){ const f = () => cb([...locDocs.values()].filter(d => d.wh === wh).map(d => ({...d})), fixes.filter(x => x.wh === wh && x.status === 'open').map(x => ({...x}))); subs.add(f); f(); return () => subs.delete(f); },
     async getLocGroup(wh, client){ return [...locDocs.values()].filter(x => x.client === client && (x.wh || x.whN) === wh).map(x => ({...x})); },
     async saveLocGroup(wh, client, docs){
@@ -1274,6 +1283,7 @@ function renderTask(app){
     ${stashCard(t)}
     ${(n => n ? `<div class="banner prob" id="probTask" style="margin:0 0 10px;font-size:16px">⚠ 這個任務有 ${n} 包資料不齊，包好先放暫存區，不要寄${me.guest || me.viewer ? '' : '<br><button class="btn ghost small" id="probAll" style="margin-top:8px">廠商已給託運單，全部解除</button>'}</div>` : '')([...S.rounds, ...S.batches].reduce((a, r) => a + probsOf(r).length, 0))}
     ${me.guest ? '' : packTaskBtn()}
+    ${big && canProg(t) ? '<button class="btn ghost" id="progBtn" style="margin-bottom:10px">📅 客戶進度</button>' : ''}
     ${tab === 'box' ? boxOverview() : tab === 'batch' ? batchOverview() : big ? bigOverview(t) : `<div class="list">${S.rounds.map(waveCard).join('')}</div>`}`;
   if(tab === 'loose' && big) bindBig(app, focusQ);
   if(tab === 'box') bindBoxTab(app, focusX);
@@ -1286,6 +1296,7 @@ function renderTask(app){
   const pa = $('#probAll'); if(pa) pa.onclick = probAll;
   if(!me.guest) $('#taskMore').onclick = () => taskMenu(t);
   const pb = $('#packBtn'); if(pb) pb.onclick = () => openPackOfTask();
+  const pg = $('#progBtn'); if(pg) pg.onclick = () => openProgress(t);
   const px = $('#packRemindX'); if(px) px.onclick = e => { e.stopPropagation(); try{ localStorage.setItem('seedPackRemind_' + t.id, '1'); }catch(err){} render(); };
 }
 /* 暫存區取件（v2026-12-17-2）：order-batcher v1.89 追加批的舊件——第一次出貨時已經包好、貼了「資料不齊」貼紙放暫存區，
@@ -2006,6 +2017,7 @@ function taskMenu(t){
       <button class="btn ghost" id="share">分享任務網址</button>
       <button class="btn ghost" id="staffXls">下載人員統計 Excel</button>
       ${t.statsAt ? `<p class="muted" style="margin:0">上次：${esc(statsText(t))}</p>` : ''}
+      ${canProg(t) ? '<button class="btn ghost" id="progOpen">📅 客戶進度（每天做幾單）</button>' : ''}
       ${mine ? `<button class="btn ghost" id="guestQr">👷 臨時人員 QR Code</button>` : ''}
       ${mine && (S.batches.length || S.rounds.some(r => r.scatter)) ? '<button class="btn ghost" id="scOpen">剩下的批次改用散單播種（一面 25 籃＝一箱）</button>' : ''}
       ${mine ? `<button class="btn ghost" id="boxSet">📦 裝箱設定（每幾單裝一箱）${boxCfg(t) ? '・已開啟' : ''}</button>` : ''}
@@ -2016,6 +2028,7 @@ function taskMenu(t){
       <button class="btn ghost" id="mClose">關閉</button></div>`;
   const close = () => { m.hidden = true; };
   $('#mClose').onclick = close;
+  const po = $('#progOpen'); if(po) po.onclick = () => openProgress(t);
   const sc0 = $('#scOpen'); if(sc0) sc0.onclick = () => openScatter();
   const bs0 = $('#boxSet'); if(bs0) bs0.onclick = () => openBoxSet(t);
   const gq = $('#guestQr'); if(gq) gq.onclick = () => guestSheet(t);
@@ -3312,6 +3325,121 @@ function packSheet(d){
   packErpLines(d).forEach(([a, b]) => rows.push([a, b]));
   rows.push([], [d.status === 'registered' ? `已登記 ERP：${d.registeredByName || d.registeredBy || ''} ${fullTime(d.registeredAt)}` : '還沒登記 ERP']);
   return rows;
+}
+
+/* ================= 客戶進度（v2026-12-31-10）=================
+   大型專案做好幾天，主管每天下班前記一個回報節點。回報數可以調整，隔天從回報過的數字接著算；實際數字一定一起留著。
+   跟「今日回報（試算）」無關：那個算費用，永遠用實際資料。 */
+const canProg = t => !!t && !me.guest && !me.viewer && (t.createdBy === me.email || !!me.admin);
+/* 給客戶的文字範本：只有這裡。x＝{name, day, cum, actual, total, prev（上一個節點的累計，沒有＝null）, eta}
+   回報比實際多時，一定要分開寫「已包好」和「處理中」，不能寫成全部已完成 */
+function progText(x){
+  const [, m, d] = x.day.split('-').map(Number), N = n => fmtN(n), wk = '日一二三四五六'[new Date(x.day + 'T00:00:00Z').getUTCDay()];
+  const head = `【${x.name}】出貨進度 ${m}/${d}（${wk}）\n`;
+  if(x.cum > x.actual) return head + `累計已包好 ${N(x.actual)} 單，另有 ${N(x.cum - x.actual)} 單處理中${x.eta ? `，預計${x.eta}完成` : ''}。\n共 ${N(x.total)} 單。`;
+  if(x.cum >= x.total) return head + `共 ${N(x.total)} 單，已全部包好。`;
+  return head + `累計已包好 ${N(x.cum)} 單${x.prev != null && x.cum > x.prev ? `（較上次回報增加 ${N(x.cum - x.prev)} 單）` : ''}。\n共 ${N(x.total)} 單，剩 ${N(x.total - x.cum)} 單。`;
+}
+// 存檔的內容（正式與示範共用）：v 不一樣＝別人先改過
+function progApply(cur, meta, day, node, v){
+  if(((cur || {}).v || 0) !== (v || 0)) throw Object.assign(new Error('別人剛剛改過'), {conflict: true});
+  const days = {...((cur || {}).days || {})}, old = days[day], s = stamp();
+  if(node) days[day] = {...node, ...s}; else delete days[day];
+  return {...(cur || {owner: meta.owner}), taskId: meta.taskId, taskName: meta.taskName, project: meta.project, wh: meta.wh, v: (v || 0) + 1, days,
+    hist: [...((cur || {}).hist || []), {day, from: old ? old.cum : null, to: node ? node.cum : null, ...s}].slice(-100), updatedAt: s.at, updatedBy: s.by};
+}
+// 某個時間點為止的紀錄：補記前幾天用（打勾、斷點、完成都有時間）
+function asOf(r, cut){
+  const f = o => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => v && (v.at || 0) <= cut));
+  const issues = Object.fromEntries(Object.entries(f(r.issues)).map(([k, v]) => [k, v.solved && v.solved.at > cut ? {...v, solved: undefined} : v]));
+  return {...r, picked: f(r.picked), placed: f(r.placed), checked: f(r.checked), issues};
+}
+/* 完成＝檢查包裝完成的單（取消、保留不出貨不算進總數；有問題還沒處理的單不算完成）。
+   批次：按完成算整批，做到一半用斷點；整批缺 N 份就扣 N。picked＝撿好了、還沒包好 */
+function progCount(rs, bs, cut){
+  let total = 0, done = 0, picked = 0;
+  if(cut){ rs = rs.map(r => asOf(r, cut)); bs = bs.map(b => asOf(b, cut)); }
+  rs.forEach(r => (r.orders || []).forEach(o => { const b = basketCheck(r, o); if(b.cancel || b.hold) return; total++;
+    if(b.done && !b.issue) done++;
+    else if(o.items.length && o.items.every(it => (r.placed || {})[pkey(o.slot, it.k)] || pickedOf(r, itemKeyOf(it)))) picked++; }));
+  bs.forEach(b => { const n = bLive(b), w = bState(b), iss = bOpenIssues(b), all = iss.find(x => x.k === 'all'), bad = new Set(iss.filter(x => x.k !== 'all').map(x => String(x.k)));
+    const cv = w.fin ? null : bCover(b), base = w.fin ? n : cv.done, badIn = w.fin ? bad.size : cv.L.filter((o, i) => cv.by[i] && bad.has(String(o.seq))).length;
+    const left = w.fin && all ? (all.n || n) : 0, d = Math.max(0, base - badIn - left);
+    total += n; done += d; if(w.ready && !w.picking) picked += n - d; });
+  return {total, done, picked};
+}
+const progPrev = (days, day) => Object.keys(days).filter(d => d < day).sort().at(-1) || null;
+const progNext = (days, day) => Object.keys(days).filter(d => d > day).sort()[0] || null;
+const mdOf = day => day.split('-').slice(1).map(Number).join('/');
+async function openProgress(t, day, given){
+  if(!canProg(t)) return;
+  if(!S.live) return toast('資料還在更新，等一下再按', 3000);
+  const m = $('#modal'), sh = $('#sheet'), today = twDay(Date.now()); let D = given;
+  if(D === undefined){
+    m.hidden = false; sh.innerHTML = '<p class="muted">讀取中…</p>';
+    try{ D = await api.getProgress(t.id); }catch(e){ if(!m.hidden) m.hidden = true; return toast('讀取失敗，請確認網路後再試：' + e.message, 5000); }
+    if(S.taskId !== t.id || m.hidden) return;
+  }
+  day = day || today;
+  const days = (D || {}).days || {}, old = days[day] || null, pk = progPrev(days, day), nk = progNext(days, day), prev = pk ? days[pk].cum : null;
+  // 以前存過的節點保留當時的實際數字；今天的每次打開都重算
+  const c = old && day !== today ? {total: old.total, done: old.actual, picked: old.picked || 0} : progCount(S.rounds, S.batches, day === today ? 0 : Date.parse(day + 'T23:59:59.999+08:00'));
+  const dflt = old ? old.cum : Math.min(c.total, Math.max(c.done, prev || 0)), first = twDay(t.createdAt || Date.now()), keys = Object.keys(days).sort();
+  sh.innerHTML = `<div class="row" style="margin-bottom:6px"><b style="font-size:18px">📅 客戶進度</b><button class="btn ghost small" id="mClose" style="flex:none">關閉</button></div>
+    <div class="muted" style="margin-bottom:8px">${esc(t.name)}</div>
+    <label class="muted" for="pgDay">日期（漏按的可以選前幾天補記）</label>
+    <input class="search" id="pgDay" type="date" value="${day}" max="${today}" min="${first < today ? first : today}" style="margin-bottom:8px">
+    <div class="banner info" id="pgAct" style="margin:0 0 8px">實際包好 ${fmtN(c.done)} / ${fmtN(c.total)} 單<br><span style="font-weight:400;font-size:14px">另外撿好、還沒包的有 ${fmtN(c.picked)} 單${old && day !== today ? '（當時存下的數字）' : day !== today ? '（用打勾時間推算）' : ''}</span></div>
+    <label for="pgCum"><b>回報累計（單）</b></label>
+    <input class="search" id="pgCum" type="number" inputmode="numeric" min="0" max="${c.total}" value="${dflt}" style="font-size:24px;font-weight:700">
+    <div class="row" style="margin-top:6px"><button class="btn ghost small" id="pgReal">用實際 ${fmtN(c.done)}</button>${c.picked ? `<button class="btn ghost small" id="pgPick">含撿好的 ${fmtN(c.done + c.picked)}</button>` : ''}</div>
+    <div id="pgInfo" style="margin:8px 0"></div>
+    <div id="pgEtaBox" hidden><label class="muted" for="pgEta">處理中的預計什麼時候完成（會寫進給客戶的文字）</label><input class="search" id="pgEta" maxlength="30" autocomplete="off" value="${esc(old ? old.eta || '' : '明天上午')}" style="margin-bottom:8px"></div>
+    <input class="search" id="pgNote" maxlength="100" placeholder="內部備註（不會給客戶）" autocomplete="off" value="${esc(old ? old.note || '' : '')}">
+    <button class="btn" id="pgSave" style="margin-top:10px">${old ? '更新這個回報節點' : '存成回報節點'}</button>
+    <div class="card" style="margin-top:12px"><b>給客戶的文字</b><div id="pgText" style="white-space:pre-wrap;margin:6px 0 10px"></div><button class="btn sec" id="pgCopy"></button></div>
+    ${keys.length ? `<b>每天的紀錄</b><p class="muted" style="margin:2px 0 6px">點一天可以修改。「本日」＝回報累計減掉前一次的回報累計。</p><div class="list" id="pgList">${keys.map(k => { const x = days[k], q = progPrev(days, k), df = x.cum - x.actual, d1 = x.cum - (q ? days[q].cum : 0);
+      return `<div class="item" data-pg="${k}" ${k === day ? 'style="border-color:var(--steel)"' : ''}><div class="main"><div class="t">${mdOf(k)}　本日 ${fmtN(d1)} 單</div><div class="s">回報累計 ${fmtN(x.cum)} / ${fmtN(x.total)}・實際 ${fmtN(x.actual)}${df ? `・<span class="pill ${df > 0 ? 'warn' : ''}">${df > 0 ? '多報' : '少報'} ${fmtN(Math.abs(df))}</span>` : ''}</div>
+        <div class="s">${esc(x.byName || x.by)} ${fmtTime(x.at)}${x.note ? '・' + esc(x.note) : ''}</div></div></div>`; }).join('')}</div>` : ''}
+    ${old ? `<button class="btn ghost small" id="pgDel" style="margin-top:10px">刪除 ${mdOf(day)} 的節點</button>` : ''}
+    ${(D && D.hist || []).length ? `<details style="margin-top:10px"><summary class="muted">修改紀錄</summary>${[...D.hist].reverse().map(h => `<div class="muted">${fmtTime(h.at)} ${esc(h.byName || h.by)}：${mdOf(h.day)} ${h.from == null ? '新增' : fmtN(h.from)}${h.to == null ? ' → 刪除' : h.from == null ? ` ${fmtN(h.to)}` : ` → ${fmtN(h.to)}`}</div>`).join('')}</details>` : ''}`;
+  const val = () => { const v = $('#pgCum').value.trim(); return /^\d+$/.test(v) ? Number(v) : NaN; }, eta = () => $('#pgEta').value.trim();
+  const saved = () => !!old && val() === old.cum && $('#pgNote').value.trim() === (old.note || '') && (val() <= c.done || eta() === (old.eta || '')) && c.done === old.actual && c.total === old.total;
+  const bad = () => { const v = val(); return Number.isNaN(v) ? '請填整數' : v > c.total ? `不能超過總單數 ${fmtN(c.total)}` : ''; };
+  const sync = () => {
+    const v = val(), e = bad(), over = v - c.done, w = [];
+    if(!e){
+      if(prev != null && c.done < prev) w.push(`${mdOf(pk)} 已回報 ${fmtN(prev)} 單，實際還差 ${fmtN(prev - c.done)} 單才追上。`);
+      if(prev != null && v < prev) w.push(`比 ${mdOf(pk)} 回報的 ${fmtN(prev)} 少，客戶會看到數字倒退。`);
+      if(nk && v > days[nk].cum) w.push(`比 ${mdOf(nk)} 回報的 ${fmtN(days[nk].cum)} 還多，${mdOf(nk)} 的本日會變成負數。`);
+      if(over > c.picked) w.push(`多報的 ${fmtN(over)} 單裡，有 ${fmtN(over - c.picked)} 單還沒撿貨，確定趕得上再報。`);
+    }
+    $('#pgInfo').innerHTML = e ? `<div class="banner cancel" style="font-size:16px;margin:0">${esc(e)}</div>` : `<div>本日回報 <b>${fmtN(v - (prev || 0))}</b> 單${pk ? `（從 ${mdOf(pk)} 的 ${fmtN(prev)} 開始算）` : ''}${over ? `・${over > 0 ? '多報' : '少報'} <b>${fmtN(Math.abs(over))}</b> 單` : ''}</div>${w.map(x => `<div class="banner note" style="font-size:14px">⚠️ ${esc(x)}</div>`).join('')}`;
+    $('#pgEtaBox').hidden = !!e || over <= 0;
+    $('#pgText').textContent = e ? '' : progText({name: t.name, day, cum: v, actual: c.done, total: c.total, prev, eta: eta()});
+    const s = !e && saved(); $('#pgSave').disabled = !!e; $('#pgCopy').disabled = !s; $('#pgCopy').textContent = s ? '複製文字' : '先存檔才能複製';
+  };
+  const store = async (node, msg) => {
+    const bs = [...sh.querySelectorAll('button')]; bs.forEach(b => { b.disabled = true; });
+    try{
+      const nd = await api.saveProgress(t.id, {taskId: t.id, taskName: t.name || '', project: t.project || '', wh: t.wh || '', owner: t.createdBy || ''}, day, node, (D || {}).v || 0);
+      toast(msg); if(S.taskId === t.id && !m.hidden) openProgress(t, day, nd);
+    }catch(e){
+      if(e.conflict){ toast('別人剛剛改過，沒有存。已換成最新的內容，請再確認一次', 6000); if(S.taskId === t.id && !m.hidden) openProgress(t, day); return; }
+      toast('沒有存到，請確認網路後再按一次：' + e.message, 6000); bs.forEach(b => { b.disabled = false; }); sync();
+    }
+  };
+  ['pgCum', 'pgEta', 'pgNote'].forEach(i => { $('#' + i).oninput = sync; }); sync();
+  $('#mClose').onclick = () => { m.hidden = true; };
+  $('#pgDay').onchange = e => { const v = e.target.value; if(/^\d{4}-\d\d-\d\d$/.test(v) && v <= today) openProgress(t, v, D); };
+  $('#pgReal').onclick = () => { $('#pgCum').value = c.done; sync(); };
+  const pp = $('#pgPick'); if(pp) pp.onclick = () => { $('#pgCum').value = c.done + c.picked; sync(); };
+  $('#pgSave').onclick = () => { if(bad()) return; const v = val();
+    if(prev != null && v < prev && !confirm(`比 ${mdOf(pk)} 回報的 ${fmtN(prev)} 少，確定要這樣存？`)) return;
+    store({cum: v, actual: c.done, picked: c.picked, total: c.total, eta: v > c.done ? eta() : '', note: $('#pgNote').value.trim()}, `已存 ${mdOf(day)} 的回報節點`); };
+  $('#pgCopy').onclick = async () => { const x = $('#pgText').textContent; try{ await navigator.clipboard.writeText(x); toast('已複製，可以貼到 LINE'); }catch(e){ prompt('複製這段文字：', x); } };
+  sh.querySelectorAll('[data-pg]').forEach(el => el.onclick = () => { openProgress(t, el.dataset.pg, D); sh.scrollTop = 0; });
+  const dl = $('#pgDel'); if(dl) dl.onclick = () => { if(confirm(`確定刪除 ${mdOf(day)} 的回報節點？之後的「本日」會改從更前一天開始算。`)) store(null, '已刪除'); };
 }
 
 /* ================= 今日回報（試算版，v2026-12-28-3 起）=================

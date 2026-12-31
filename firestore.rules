@@ -67,7 +67,7 @@ service cloud.firestore {
     // ===== 預設：Hub 名單內的員工才能讀寫 =====
     // 規則是「任一條允許就允許」，所以下面三個 Hub 集合要從預設排除，才能各自鎖住
     match /{coll}/{document=**} {
-      allow read, write: if isMember() && !(coll in ['hub_settings', 'hub_user_prefs', 'hub_access_requests', 'push_subs', 'push_outbox', 'push_rate', 'pack_records', 'pack_settings']);
+      allow read, write: if isMember() && !(coll in ['hub_settings', 'hub_user_prefs', 'hub_access_requests', 'push_subs', 'push_outbox', 'push_rate', 'pack_records', 'pack_settings', 'seeding_reports']);
     }
 
     // ===== 手機推播（2026-12-03，seeding/notify 的 Cloud Function 負責發送）=====
@@ -158,6 +158,27 @@ service cloud.firestore {
     match /pack_settings/{doc} {
       allow read: if isMember();
       allow write: if isHubAdmin();
+    }
+
+    // ===== 播種客戶進度（2026-12-31，seeding.html「📅 客戶進度」）=====
+    // seeding_reports/{taskId}：每天回報客戶幾單。只有任務發布者（owner）和 Hub 管理員能看、能改；一般員工、臨時人員、訪客都不行
+    // owner 建立時要等於任務的發布者，之後不能改；v 每次加 1（兩個人同時改，後存的會被擋）；任務刪除後保留，所以不能刪
+    match /seeding_reports/{taskId} {
+      allow get: if isMember() && (resource == null || resource.data.owner == myEmail() || isHubAdmin());
+      allow list: if isHubAdmin();
+      allow create: if isMember() && progOk(taskId) && request.resource.data.v == 1
+        && request.resource.data.owner == get(/databases/$(database)/documents/seeding_tasks/$(taskId)).data.createdBy
+        && (request.resource.data.owner == myEmail() || isHubAdmin());
+      allow update: if isMember() && progOk(taskId)
+        && request.resource.data.owner == resource.data.owner
+        && request.resource.data.v == resource.data.v + 1
+        && (resource.data.owner == myEmail() || isHubAdmin());
+    }
+    function progOk(taskId) {
+      return request.resource.data.keys().hasOnly(['taskId', 'taskName', 'project', 'wh', 'owner', 'v', 'days', 'hist', 'updatedAt', 'updatedBy'])
+        && request.resource.data.taskId == taskId
+        && request.resource.data.updatedBy == myEmail()
+        && request.resource.data.days is map;
     }
 
     // ===== 訪客能看的系統（只能讀，不能寫）=====

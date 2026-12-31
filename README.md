@@ -22,4 +22,5 @@ EZFUN 倉庫散單播種用的手機頁。任務由整單系統 order-batcher �
 - 裝箱（v2026-12-31-2，現場領取每 N 單一箱）：任務「⋯」→「裝箱設定」開啟，要拿標籤核對起始單序。批次頁寫每一段放第幾箱、「裝箱」分頁看哪幾箱到齊，數量對了才能封箱。資料在任務文件 `boxing`、`boxSeal`，不改單序與批次；箱號算法跟 order-batcher 的 `assignBoxes` 一樣，改一邊要兩邊一起改。測試 `tests/box.e2e.cjs`。
 - 剩餘批次改散單播種（v2026-12-31-3）：要先開裝箱設定。還沒開始包的批次改成散單波次，一面 25 籃＝一箱、籃號＝箱內順序，單序與箱號不變；原批次留空殼 `moved` 供復原。測試 `tests/scatter.e2e.cjs`、真的 transaction 用模擬器 `tests/scatter.db.cjs`。
 - 散單重排成一面一箱（v2026-12-31-5）：單序從箱子中間開始排、還沒人動過的散單波次可以重排（`realignPlan`）；重排前整份存在 log（action `realign`、`backup`）。
+- 客戶進度（v2026-12-31-10，任務發布者與 Hub 管理員）：大型專案任務頁「📅 客戶進度」（日常任務在「⋯」）。每天下班前存一個回報節點，回報數可調整、實際數一起保留，隔天從回報累計接著算；漏按可補記。給客戶的文字範本只在 `progText`。資料 `seeding_reports/{taskId}`，任務刪除後保留。測試 `tests/progress.e2e.cjs`。
 - 版本字串在 `seeding.html` 的 `SEED_VERSION`（`sw.js` 的 `SW_VERSION` 一起改）。

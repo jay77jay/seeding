@@ -323,6 +323,35 @@ await t('點貨 停用後 訪客不能填', false, setDoc(doc(cg, E1 + 'g4'), CE
 await t('點貨 訪客 換到別張點貨單', true, setDoc(doc(cg, CG), {...C1, pid: 'p2', code: 'GC2', at: 2}));
 await t('點貨 訪客 換過去後能看', true, getDoc(doc(cg, 'count_projects/p2')));
 
+// ── 播種客戶進度（seeding_reports）：只有任務發布者和 Hub 管理員
+await env.withSecurityRulesDisabled(async c => { const db = c.firestore();
+  await setDoc(doc(db, 'hub_settings/users'), {'a@x.com': {name: 'A', warehouses: ['汐止倉']}, 'Up@x.com': {name: 'Up', warehouses: ['東門倉']}});
+  await setDoc(doc(db, 'seeding_tasks/pr1'), {name: 'P', wh: '汐止倉', status: 'open', createdBy: 'a@x.com', big: true});
+  await setDoc(doc(db, 'seeding_tasks/pr2'), {name: 'P2', wh: '汐止倉', status: 'open', createdBy: 'a@x.com', big: true});
+  await setDoc(doc(db, 'seeding_invites/PR'), {taskId: 'pr1', active: true}); await setDoc(doc(db, 'seeding_guests/prg'), {taskId: 'pr1', code: 'PR', name: '臨時', at: 1}); });
+const prg = env.authenticatedContext('prg', {firebase: {sign_in_provider: 'anonymous'}}).firestore();
+const PR = 'seeding_reports/pr1', PD = {taskId: 'pr1', taskName: 'P', project: '', wh: '汐止倉', owner: 'a@x.com', v: 1, days: {'2026-12-31': {cum: 4}}, hist: [], updatedAt: 1, updatedBy: 'a@x.com'};
+await t('進度 臨時人員讀得到自己的任務（對照）', true, getDoc(doc(prg, 'seeding_tasks/pr1')));
+await t('進度 還沒有紀錄時可以查', true, getDoc(doc(staff, PR)));
+await t('進度 非發布者不能建立', false, setDoc(doc(upper, PR), {...PD, updatedBy: 'up@x.com'}));
+await t('進度 非發布者不能把自己寫成 owner', false, setDoc(doc(upper, PR), {...PD, owner: 'up@x.com', updatedBy: 'up@x.com'}));
+await t('進度 發布者建立', true, setDoc(doc(staff, PR), PD));
+await t('進度 發布者讀', true, getDoc(doc(staff, PR)));
+await t('進度 管理員讀', true, getDoc(doc(boss, PR)));
+await t('進度 一般員工不能讀', false, getDoc(doc(upper, PR)));
+await t('進度 一般員工不能列出', false, getDocs(collection(upper, 'seeding_reports')));
+await t('進度 一般員工不能改', false, setDoc(doc(upper, PR), {...PD, v: 2, updatedBy: 'up@x.com'}));
+await t('進度 臨時人員不能讀', false, getDoc(doc(prg, PR)));
+await t('進度 訪客不能讀', false, getDoc(doc(visitor, PR)));
+await t('進度 沒登入不能讀', false, getDoc(doc(nobody, PR)));
+await t('進度 管理員更新（版本 +1）', true, setDoc(doc(boss, PR), {...PD, v: 2, updatedBy: 'boss@x.com'}));
+await t('進度 舊版本不能蓋掉', false, setDoc(doc(staff, PR), {...PD, v: 2}));
+await t('進度 發布者接著改', true, setDoc(doc(staff, PR), {...PD, v: 3}));
+await t('進度 不能換 owner', false, setDoc(doc(boss, PR), {...PD, v: 4, owner: 'boss@x.com', updatedBy: 'boss@x.com'}));
+await t('進度 不能冒用別人名義', false, setDoc(doc(staff, PR), {...PD, v: 4, updatedBy: 'boss@x.com'}));
+await t('進度 不能刪', false, deleteDoc(doc(boss, PR)));
+await t('進度 管理員替別人的任務建立', true, setDoc(doc(boss, 'seeding_reports/pr2'), {...PD, taskId: 'pr2', updatedBy: 'boss@x.com'}));
+
 console.log(`\n${pass} 通過，${fail} 失敗`);
 await env.cleanup();
 process.exit(fail ? 1 : 0);
