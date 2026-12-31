@@ -19,4 +19,5 @@ EZFUN 倉庫散單播種用的手機頁。任務由整單系統 order-batcher �
   - 部署（同一個 Firebase 專案，獨立的 functions codebase，不動 Melvin 的 Hub functions）：`firebase deploy --only functions:notify`。金鑰在 `notify/.env`（不進 git，範本 `.env.example`）；公開金鑰同時寫在 `seeding.html` 的 `PUSH_KEY`。**換金鑰＝所有手機要重開通知**。
   - 測試：規則 `tests/rules.test.mjs`（含推播 27 項）；Function `tests/notify.test.mjs`（Firestore＋Functions 模擬器，推播送到本機假伺服器，用法寫在檔案開頭）。
 - 包材紀錄（v2026-12-09-1）：任務頁「📦 包材紀錄」，同仁整批做完再填（先選物流超商／蝦皮／宅配 → 選包材＋數量 → 儲存這筆，可以分好幾次往上疊、編輯、刪除）。系統用每單的物流自動算應填單數（取消、保留不出貨不算），外包裝少於單數提示「差 N 單」、多於提示「拆箱？」，不擋操作。下方自動換算 ERP 工序（包材合計＋寄件處理[超商／蝦皮](小中大)）。登記人從任務清單「📋 包材待登記」登記後按「已登記 ERP」鎖定；登記人名單在待登記頁最下面（只有 Hub 超級管理員能改，存 `pack_settings/config`）。資料存 `pack_records/{taskId}`，**任務刪除後保留**（之後累積包材規則用）。
+- 裝箱（v2026-12-31-2，現場領取每 N 單一箱）：任務「⋯」→「裝箱設定」開啟，要拿標籤核對起始單序。批次頁寫每一段放第幾箱、「裝箱」分頁看哪幾箱到齊，數量對了才能封箱。資料在任務文件 `boxing`、`boxSeal`，不改單序與批次；箱號算法跟 order-batcher 的 `assignBoxes` 一樣，改一邊要兩邊一起改。測試 `tests/box.e2e.cjs`。
 - 版本字串在 `seeding.html` 的 `SEED_VERSION`（`sw.js` 的 `SW_VERSION` 一起改）。
