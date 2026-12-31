@@ -237,7 +237,7 @@ body.gdMin main{padding-bottom:90px}
      seeding_invites/{邀請碼}            臨時人員 QR Code：taskId、taskName、wh、active、createdBy/ByName、at；停用＝active false（臨時人員立刻失去權限）
      seeding_guests/{匿名 uid}           臨時人員報到：taskId、code、name、at（不需要 Google 帳號、不進 Hub）
                                         權限都寫在 firestore.rules：臨時人員只能看被邀請的任務、記錄撿貨／播種／檢查／問題，不能取消、標優先、結束或刪除
-     seeding_settings/config            locAdmins[]：除了 Hub 管理員，還可以上傳位置表、處理修正清單的人
+     seeding_settings/config            locAdmins[]：除了 Hub 管理員，還可以上傳位置表、處理修正清單的人；sgRack{客戶:{pre,grp}} SG 貨架名稱的字頭（甲店）與貨架組（甲店區），產 SG 專用檔用（v2026-12-31-8）
      hub_user_prefs/{email 小寫}         Hub 各系統共用的個人偏好（v2026-11-30-8）：wh（目前在哪個倉）、at、by（哪個系統改的）
                                         給 Hub 之後接：Hub 登入選倉時寫這份，播種頁會自動跟著換；播種頁按「切換」也會寫這份
    籃號：A 面 1～25、B 面 26～50，每面 5 層 × 5 格，從最上層左邊開始往右、再往下。
@@ -272,7 +272,7 @@ body.gdMin main{padding-bottom:90px}
    v2026-12-31-2 裝箱（現場領取每 N 單一箱）：任務 boxing、boxSeal，見「裝箱」段落。
    v2026-12-31-3 剩餘批次改散單播種（一面 25 籃＝一箱）：批次 moved、波次 scatter／ready，見「剩餘批次改散單播種」段落。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-31-7';
+const SEED_VERSION = '2026-12-31-8';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -890,7 +890,7 @@ function locKey(loc){
   const t = String(loc || '').trim(); if(!t) return [2];
   const m = t.match(/([A-Za-z])(\d+)/);
   if(!m){   // 中文字頭＋數字（畇成：報123＝報1 架第 2 層第 3 格、報21＝報2 架第 1 層）；只有文字的照舊當區域（v2026-12-31-7）
-    const z = t.match(/^([\u4e00-\u9fff]+)(\d{1,5})([上下]?)(?=$|、)/); if(!z) return [1, t];
+    const z = t.match(/^([\u4e00-\u9fff]+)(\d{1,5})([上下]?)(?=$|、)/); if(!z) return /^[\u4e00-\u9fff]+\d/.test(t) ? [.5, t] : [1, t];   // 丙店15B-4-2、丁店3-2-1：照字面數字排
     const n = z[2], one = z[1].length === 1, c = one && n.length < 3 ? [n[0], n[1] || 0, 0] : n.length >= 3 ? [n.slice(0, -2), n.slice(-2, -1), n.slice(-1)] : [n, 0, 0];
     return [.5, z[1], ...c.map(Number), z[3] === '上' ? 0 : z[3] === '下' ? 2 : 1];
   }
@@ -920,7 +920,7 @@ function fixSheet(p){
     $('#fxGo').disabled = true;
     try{
       const old = p.locFixed;
-      await api.addFix({wh: S.task.wh, sku: p.sku, name: p.name, oldLoc: p.loc || '', newLoc: v, status: 'open', taskId: S.taskId, taskName: S.task.name || '', ...stamp()});
+      await api.addFix({wh: S.task.wh, client: S.task.client || '', sku: p.sku, name: p.name, oldLoc: p.loc || '', newLoc: v, status: 'open', taskId: S.taskId, taskName: S.task.name || '', ...stamp()});
       if(old) await api.updateFix(old.id, {status: 'replaced', replacedAt: Date.now()}).catch(() => {});   // 同一個 SKU 再改：舊的那筆標成被取代
       m.hidden = true; toast('已更新位置，會列入主管的修正清單'); buzz(40);
     }catch(e){ toast('儲存失敗：' + e.message, 5000); $('#fxGo').disabled = false; }
@@ -2539,22 +2539,25 @@ function renderLocs(app){
   const groups = [...new Map(L.groups.map(g => [g.client, g])).values()].sort((a, b) => coll.compare(a.client, b.client));   // 大客戶拆成多份，只列一行
   app.innerHTML = `
     <div class="card"><b style="font-size:17px">📦 ${esc(me.wh)}商品位置表</b>
-      <p class="muted" style="margin:4px 0 8px">上傳 SG 的庫存匯出檔（要有「客戶」「庫存SKU」「倉庫」「貨架」欄）。檔案裡有的客戶整份換新，沒出現的客戶不變；現場修正過、還沒在 SG 改好的位置不會被蓋掉。</p>
+      <p class="muted" style="margin:4px 0 8px">上傳 SG 的庫存匯出檔或貨架分配檔（要有「客戶」「庫存SKU」「倉庫」「貨架」欄）；SG 給 zip 就直接選 zip，不用解壓縮。檔案裡有的客戶整份換新，沒出現的客戶不變；現場修正過、還沒在 SG 改好的位置不會被蓋掉。</p>
       <p class="muted" style="margin:4px 0 8px"><b>畇成的客戶</b>：上傳畇成匯出的「物品基本資料」（要有「編號」「商品名稱」「位置」欄）。檔案裡沒有寫是哪一家，上傳時會請你選客戶，一次一家。</p>
       ${groups.length ? `<table class="lt"><tr><th>客戶</th><th>有貨架的 SKU</th><th>更新</th></tr>${groups.map(g => `<tr><td>${esc(g.client)}</td><td>${fmtN(g.count || 0)}${g.noLocCount ? `<br><span class="muted">另 ${fmtN(g.noLocCount)} 個沒貨架</span>` : ''}</td><td>${fullTime(g.updatedAt)}<br><span class="muted">${esc(g.updatedByName || g.updatedBy || '')}</span></td></tr>`).join('')}</table>` : '<p class="muted">還沒有上傳位置表。</p>'}
-      <label class="btn sec" style="margin-top:10px">上傳位置檔（SG 或畇成）<input type="file" id="locFile" accept=".xlsx,.xls,.csv" hidden></label>
+      <label class="btn sec" style="margin-top:10px">上傳位置檔（SG 或畇成）<input type="file" id="locFile" accept=".xlsx,.xls,.csv,.zip" multiple hidden></label>
       <p class="muted" id="locMsg">${esc(S.locMsg || '')}</p></div>
     <div class="card"><div class="row"><b style="font-size:17px">現場位置修正（${S.locFixAll ? open.length : '…'} 筆待處理）</b><button class="btn ghost small" id="fxXls" style="flex:none;width:auto">下載 Excel</button></div>
+      ${open.length ? `<label class="btn sec" style="margin:8px 0 4px">產生 SG 專用檔（建立貨架＋移動位置）<input type="file" id="sgmFile" accept=".xlsx,.xls,.zip" multiple hidden></label>
+      <p class="muted" style="margin:0 0 8px">先到 SG 匯出「貨架分配」批次編輯檔（檔名有 item_rack_assignment），再從這裡選那份檔案（SG 給 zip 就直接選 zip，不用解壓縮）。原檔不用改。</p><p class="muted" id="sgmMsg"></p>` : ''}
       <p class="muted" style="margin:4px 0 8px">撿貨時同事按「位置不對」改的位置。到 SG（畇成的客戶到畇成）改好後勾選；之後上傳的位置檔已經是新位置的，也會自動結案。</p>
       ${!S.locFixAll ? '<p class="muted">讀取中…</p>' : open.length ? `<table class="lt"><tr><th></th><th>商品</th><th>原 → 正確</th><th>回報</th></tr>${open.map(f => `<tr><td><input type="checkbox" data-fx="${esc(f.id)}" style="width:22px;height:22px"></td><td>${esc(f.name || '')}<br><span class="muted">${esc(f.sku)}</span></td><td>${esc(f.oldLoc || '（無）')} → <b>${esc(f.newLoc)}</b></td><td>${esc(f.byName || f.by)}<br><span class="muted">${fullTime(f.at)}</span></td></tr>`).join('')}</table>` : '<p class="muted">目前沒有待處理的修正 👍</p>'}
       ${recent.length ? `<details class="grp"><summary>最近已結案（${recent.length}）</summary><table class="lt">${recent.map(f => `<tr><td>${esc(f.name || '')}<br><span class="muted">${esc(f.sku)}</span></td><td>${esc(f.oldLoc || '（無）')} → ${esc(f.newLoc)}</td><td>${esc(f.fixedByName || f.fixedBy || '')}<br><span class="muted">${fullTime(f.fixedAt)}</span></td></tr>`).join('')}</table></details>` : ''}</div>
     ${me.admin ? `<div class="card"><b>可以管理位置的人</b><p class="muted" style="margin:4px 0 8px">除了 Hub 管理員，這些人也可以上傳位置表、處理修正清單。一行一個 Google 帳號。</p>
       <textarea id="locAdm" rows="4" style="width:100%;font-size:15px;border:1px solid var(--line);border-radius:8px;padding:8px">${esc((me.locAdmins || []).join('\n'))}</textarea>
       <button class="btn ghost" id="locAdmSave" style="margin-top:8px">儲存名單</button></div>` : ''}`;
-  $('#locFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if(f) uploadLocFile(f); };
+  $('#locFile').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if(f.length) uploadLocFile(f); };
+  if($('#sgmFile')) $('#sgmFile').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if(f.length) sgMoveFile(f, open); };
   app.querySelectorAll('[data-fx]').forEach(c => c.onchange = async () => {
     const f = open.find(x => x.id === c.dataset.fx); if(!f) return;
-    if(!confirm(`確定 SG（或畇成）已經把「${f.name || f.sku}」改成 ${f.newLoc}？`)){ c.checked = false; return; }
+    if(!confirm(`確定 SG（或畇成）已經把「${f.name || f.sku}」改成 ${f.newLoc}？${[f.newLoc, sgLoc(f.newLoc, rackCfg(f.client || clientOf(f.sku)).pre)].includes(S.loc.base.get(f.sku)) ? '' : `\n\n⚠️ 位置表上還是舊的「${S.loc.base.get(f.sku) || '沒有位置'}」，結案後撿貨會看到舊位置。\n建議改用「上傳位置檔」傳 SG 最新的檔案，會自動結案。`}`)){ c.checked = false; return; }
     try{ await api.updateFix(f.id, {status: 'fixed', fixedBy: me.email, fixedByName: me.name, fixedAt: Date.now()}); f.status = 'fixed'; f.fixedBy = me.email; f.fixedByName = me.name; f.fixedAt = Date.now(); toast('已結案'); render(); }
     catch(e){ toast('儲存失敗：' + e.message, 5000); c.checked = false; }
   });
@@ -2572,6 +2575,93 @@ function renderLocs(app){
     const list = [...new Set($('#locAdm').value.split(/[\s,，、]+/).map(x => x.trim().toLowerCase()).filter(x => x.includes('@')))];
     try{ await api.setSettings({locAdmins: list}); me.locAdmins = list; toast(`已儲存 ${list.length} 人`); render(); }catch(e){ toast('儲存失敗：' + e.message, 5000); }
   };
+}
+/* ---------- 現場修正 → SG 專用檔（v2026-12-31-8）----------
+   SG 要兩份：① 貨架匯入檔（先建立新貨架）② 貨架分配批次編輯檔（填「新貨架」就會搬過去）。
+   「現有貨架」一定要跟 SG 現在的一樣，播種頁的位置表可能是舊的，所以用 SG 剛匯出的貨架分配檔當底，只留要搬的列、填上新貨架，其他欄位照原檔。
+   現場只寫 D613，SG 的貨架名是「甲店D613」：每個客戶記一個字頭與貨架組，猜客戶名最後一段，可以改，下載後記住。 */
+const rackCfg = c => (me.sgRack || {})[c] || (t => ({pre: t, grp: t ? t + '區' : ''}))(String(c || '').split(/[-－—]/).pop().trim());
+const sgLoc = (v, pre) => { const t = String(v || '').normalize('NFKC').replace(/\s+/g, '').toUpperCase(); return !t || !pre || t.startsWith(pre.toUpperCase()) ? t : pre + t; };
+const clientOf = sku => { for(const [c, m] of S.loc.byClient) if(m.has(sku)) return c; return ''; };
+/* SG 匯出全部商品時會拆成好幾個 Excel 包成 zip，同一家客戶可能跨檔 → 一定要合併後再處理，不然後面的會蓋掉前面的（v2026-12-31-8）。
+   收 zip，或一次選好幾個 Excel；part＝只選了其中一份，看起來還有別份 */
+async function readLocAoa(files){
+  const list = []; let zip = false;
+  for(const f of files){
+    const u8 = new Uint8Array(await f.arrayBuffer());
+    if(/\.zip$/i.test(f.name)){ zip = true; const z = XLSX.CFB.read(u8, {type: 'array'}); z.FileIndex.forEach((e, i) => { const n = z.FullPaths[i] || ''; if(/\.(xlsx|xls|csv)$/i.test(n) && !/__MACOSX/.test(n) && e.content && e.content.length) list.push([n.split('/').pop(), new Uint8Array(e.content)]); }); }
+    else list.push([f.name, u8]);
+  }
+  if(!list.length) throw new Error('壓縮檔裡沒有 Excel');
+  list.sort((a, b) => coll.compare(a[0], b[0]));
+  let aoa = null, key = ''; const k = r => r.map(c => String(c).trim()).join('\u0001');
+  for(const [n, u8] of list){
+    const wb = XLSX.read(u8, {type: 'array'}), a = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {header: 1, defval: '', raw: false});
+    if(!aoa){ aoa = a; const h = a.slice(0, 10).find(r => r.filter(c => String(c).trim()).length >= 3); key = h ? k(h) : ''; continue; }
+    const i = a.slice(0, 10).findIndex(r => k(r) === key); if(i < 0) throw new Error(`「${n}」的欄位跟其他檔案不一樣，請不要混在一起上傳`);
+    for(const r of a.slice(i + 1)) aoa.push(r);
+  }
+  return {aoa, part: !zip && list.length === 1 && (aoa.length > 3000 || /_all_.*_([2-9]|\d\d)\.xlsx$/i.test(list[0][0]))};
+}
+async function sgMoveFile(files, open){
+  const msg = t => { const el = $('#sgmMsg'); if(el) el.textContent = t; };
+  try{
+    msg('讀取中…'); await loadXlsx();
+    const {aoa, part} = await readLocAoa(files);
+    const hi = aoa.slice(0, 10).findIndex(r => r.some(c => /現有貨架/.test(c)) && r.some(c => /新貨架/.test(c)));
+    if(hi < 0) throw new Error('這不是 SG 的「貨架分配」批次編輯檔（要有「現有貨架」「新貨架」欄）');
+    const hd = aoa[hi].map(c => String(c).trim()), col = re => hd.findIndex(h => re.test(h));
+    const C = {cli: col(/客戶/), sku: col(/sku/i), wh: col(/倉庫/), cur: col(/現有貨架/), nw: col(/新貨架/), use: col(/貨架用於/)};
+    if(C.sku < 0 || C.wh < 0 || C.cli < 0) throw new Error('檔案少了「客戶」「庫存SKU」或「倉庫」欄');
+    const get = (r, i) => i < 0 ? '' : String(r[i] || '').trim(), rows = aoa.slice(hi + 1).filter(r => get(r, C.sku) && get(r, C.wh) === me.wh);
+    if(!rows.length) throw new Error(`檔案裡沒有${me.wh}的商品`);
+    const by = new Map(); rows.forEach(r => { const k = get(r, C.sku); if(!by.has(k)) by.set(k, []); by.get(k).push(r); });
+    const its = open.map(f => { let cs = by.get(f.sku) || []; if(f.client && cs.some(r => get(r, C.cli) === f.client)) cs = cs.filter(r => get(r, C.cli) === f.client);
+      if(cs.some(r => get(r, C.use) === '良品')) cs = cs.filter(r => get(r, C.use) === '良品');
+      const old = cs.filter(r => [f.oldLoc, sgLoc(f.oldLoc, rackCfg(get(r, C.cli)).pre)].includes(get(r, C.cur)));
+      return {f, cs, pick: cs.length === 1 ? 0 : old.length === 1 ? cs.indexOf(old[0]) : -1, on: true, loc: null}; });
+    if(part) toast('這看起來只是其中一份，找不到的商品可能在別份，建議改選整個 zip', 6000);
+    msg(''); sgMoveSheet({hd, C, get, its, shelves: new Set(rows.map(r => get(r, C.cur)).filter(Boolean))});
+  }catch(e){ msg('讀取失敗：' + e.message); }
+}
+function sgMoveSheet(X){
+  const {hd, C, get, its, shelves} = X, m = $('#modal'), sh = $('#sheet'), has = its.filter(x => x.cs.length), none = its.filter(x => !x.cs.length);
+  const clis = [...new Set(has.flatMap(x => x.cs.map(r => get(r, C.cli))))], cfg = {}; clis.forEach(c => { cfg[c] = {...rackCfg(c)}; });
+  const rowOf = x => x.cs[x.pick] || null, preOf = x => cfg[get(rowOf(x) || x.cs[0], C.cli)].pre, to = x => { if(x.loc != null) return x.loc; const v = sgLoc(x.f.newLoc, preOf(x)), raw = sgLoc(x.f.newLoc, ''); return !shelves.has(v) && shelves.has(raw) ? raw : v; };   // SG 已經有沒加字頭的同名貨架（舊貨架）就用它，不重複建一個
+  const isDone = x => { const t = to(x); return x.cs.length === 1 && get(x.cs[0], C.cur) === t; };
+  const odd = v => /[、,\/→~]|[A-Z]\d+-[A-Z]\d+/i.test(v);   // 丁店2-1-2 是正常名稱
+  const inp = 'padding:9px;font-size:16px;border:1px solid var(--line);border-radius:8px';
+  const out = () => has.filter(x => x.on && rowOf(x) && !isDone(x) && to(x));
+  const news = () => { const n = new Map(); out().forEach(x => { const t = to(x); if(!shelves.has(t) && !n.has(t)) n.set(t, cfg[get(rowOf(x), C.cli)].grp); }); return n; };
+  const save = () => { const chg = clis.filter(c => JSON.stringify(cfg[c]) !== JSON.stringify((me.sgRack || {})[c])); if(!chg.length) return;
+    me.sgRack = {...me.sgRack}; chg.forEach(c => { me.sgRack[c] = {...cfg[c]}; }); api.setSettings({sgRack: me.sgRack}).catch(e => toast('字頭沒有記住：' + e.message, 4000)); };
+  const write = (aoa, sheet, name, w) => { const wb = XLSX.utils.book_new(), ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = w.map(n => ({wch: n})); XLSX.utils.book_append_sheet(wb, ws, sheet); XLSX.writeFile(wb, name); save(); };
+  const stat = () => {
+    const o = out(), n = news(), wait = has.filter(x => x.on && !rowOf(x) && !isDone(x)).length, bad = o.filter(x => odd(to(x)));
+    has.forEach((x, i) => { const el = sh.querySelector(`[data-ms="${i}"]`), t = to(x); el.innerHTML = isDone(x) ? '<span class="pill ok">SG 已經是這個位置，不用搬</span>' : !x.on ? '<span class="pill">這次不搬</span>' : !rowOf(x) ? '<span class="pill warn">請選要搬哪一個貨架</span>' : !t ? '<span class="pill warn">請填新貨架</span>' : (odd(t) ? '<span class="pill warn">⚠️ 看起來不只一個貨架，請確認</span> ' : '') + (shelves.has(t) ? '<span class="pill">貨架已存在</span>' : '<span class="pill pri">新貨架，要先建立</span>'); });
+    $('#mvSum').innerHTML = `要搬 <b>${o.length}</b> 個商品，新貨架 <b>${n.size}</b> 個${wait ? `；<span style="color:#b3261e">還有 ${wait} 個沒選從哪個貨架搬，不會放進檔案</span>` : ''}${bad.length ? `；<span style="color:#b3261e">${bad.length} 個貨架名稱請確認</span>` : ''}`;
+    $('#mvRack').disabled = !n.size; $('#mvRack').textContent = n.size ? `① 下載建立貨架檔（${n.size} 個）` : '① 沒有新貨架，不用建立'; $('#mvMove').disabled = !o.length; $('#mvMove').textContent = `② 下載移動位置檔（${o.length} 個）`;
+  };
+  m.hidden = false;
+  sh.innerHTML = `<b style="font-size:18px">產生 SG 專用檔</b>
+    ${clis.map((c, i) => `<div style="margin:10px 0 0"><b>${esc(c)}</b><div class="row" style="gap:8px;margin-top:4px"><label style="flex:1" class="muted">貨架名稱字頭<input data-pre="${i}" value="${esc(cfg[c].pre)}" style="width:100%;${inp}"></label><label style="flex:1" class="muted">貨架組名稱<input data-grp="${i}" value="${esc(cfg[c].grp)}" style="width:100%;${inp}"></label></div></div>`).join('')}
+    ${has.map((x, i) => `<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:10px"><label style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" data-mon="${i}" checked style="width:22px;height:22px;flex:none"><span>${esc(x.f.name || '')}<br><span class="muted">${esc(x.f.sku)}・現場寫「${esc(x.f.newLoc)}」${esc(x.f.byName || '')}</span></span></label>
+      <div class="row" style="gap:8px;margin-top:6px;align-items:center">${x.cs.length === 1 ? `<span style="flex:1">${esc(get(x.cs[0], C.cur) || '（沒有貨架）')}</span>` : `<select data-mp="${i}" style="flex:1;min-width:0;${inp}"><option value="-1">從哪個貨架搬？</option>${x.cs.map((r, j) => `<option value="${j}" ${j === x.pick ? 'selected' : ''}>${esc(get(r, C.cur) || '（沒有貨架）')}${clis.length > 1 ? '・' + esc(get(r, C.cli)) : ''}</option>`).join('')}</select>`}<span>→</span><input data-ml="${i}" value="${esc(to(x))}" aria-label="新貨架" style="flex:1;min-width:0;${inp}"></div><div data-ms="${i}" style="margin-top:4px"></div></div>`).join('')}
+    ${none.length ? `<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:10px"><b>這份檔案裡找不到（${none.length}）</b><p class="muted" style="margin:4px 0">可能是匯出時沒選到這個客戶、畇成的客戶（請到畇成改），或 SKU 在 SG 不一樣。</p>${none.map(x => `<div class="muted">${esc(x.f.sku)}　${esc(x.f.name || '')} → ${esc(x.f.newLoc)}</div>`).join('')}</div>` : ''}
+    <p id="mvSum" style="margin:14px 0 8px"></p>
+    <div class="list"><button class="btn sec" id="mvRack"></button><button class="btn" id="mvMove"></button></div>
+    <ol class="muted" style="padding-left:20px;margin:10px 0"><li>① 先到 SG 匯入，建立新貨架（重複的 SG 會擋，沒關係）。</li><li>② 再到 SG 匯入，把商品搬到新貨架。</li><li>SG 都改好後，重新匯出貨架分配檔（要選全部商品），到上面按「上傳位置檔」。播種頁的位置會更新，這些修正也會自動結案。</li></ol>
+    <button class="btn ghost" id="mvNo">關閉</button>`;
+  const redo = () => { has.forEach((x, i) => { if(x.loc == null) sh.querySelector(`[data-ml="${i}"]`).value = to(x); }); stat(); };
+  sh.querySelectorAll('[data-pre]').forEach(e => e.oninput = () => { cfg[clis[e.dataset.pre]].pre = e.value.trim(); redo(); });
+  sh.querySelectorAll('[data-grp]').forEach(e => e.oninput = () => { cfg[clis[e.dataset.grp]].grp = e.value.trim(); });
+  sh.querySelectorAll('[data-mon]').forEach(e => e.onchange = () => { has[e.dataset.mon].on = e.checked; stat(); });
+  sh.querySelectorAll('[data-mp]').forEach(e => e.onchange = () => { has[e.dataset.mp].pick = Number(e.value); redo(); });
+  sh.querySelectorAll('[data-ml]').forEach(e => e.oninput = () => { has[e.dataset.ml].loc = e.value.trim(); stat(); });
+  $('#mvRack').onclick = () => { const n = news(); write([['ID', '貨架名稱', '貨架組名稱', '貨架容量', '排序'], ...[...n].map(([k, g]) => ['', k, g, '', ''].map(v => v || null))], 'Book1', `SG①建立貨架_${me.wh}_${todayTW()}.xlsx`, [8, 16, 16, 12, 8]); };
+  $('#mvMove').onclick = () => write([hd, ...out().map(x => { const r = hd.map((_, i) => rowOf(x)[i] || null); r[C.nw] = to(x); return r; })], 'Worksheet', `SG②移動位置_${me.wh}_${todayTW()}.xlsx`, hd.map((_, i) => i === 1 ? 36 : 15));
+  $('#mvNo').onclick = () => { m.hidden = true; };
+  stat();
 }
 /* 畇成檔沒有客戶欄：請同仁選。先列已經有位置表的客戶（避免同一家用兩個名字），再列 ERP 客戶，都沒有才自己輸入。
    商品編號對得到的客戶預設選好；選到已有位置表、但編號一個都對不到的客戶＝很可能選錯，用紅字提醒。取消回傳 null */
@@ -2600,17 +2690,19 @@ async function askLocClient(skus){
     $('#lcGo').onclick = () => { const c = val(); if(c) end({client: c, note: note(c), odd: odd(c)}); };
   });
 }
-async function uploadLocFile(file){
+async function uploadLocFile(files){
   const msg = t => { S.locMsg = t; const el = $('#locMsg'); if(el) el.textContent = t; };   // 存在 S：上傳中畫面會重畫，訊息要留著
   try{
     msg('讀取中…'); await loadXlsx();
-    const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), {type: 'array'}), aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {header: 1, defval: '', raw: false});
+    const {aoa, part} = await readLocAoa(files);
     let hi = aoa.slice(0, 10).findIndex(r => r.some(c => /sku/i.test(String(c)))), yc = false;
     const ycId = /^(商品|物品)?編號$/;   // 畇成「物品基本資料」：沒有 SKU 欄，編號就是商品編號
     if(hi < 0){ hi = aoa.slice(0, 10).findIndex(r => { const h = r.map(c => String(c).trim()); return h.some(c => ycId.test(c)) && h.some(c => /^(商品|物品)名稱$/.test(c)); }); yc = hi >= 0; }
     if(hi < 0) throw new Error('看不懂這份檔案。SG 庫存匯出檔要有「庫存SKU」欄；畇成物品基本資料要有「編號」和「商品名稱」欄');
     const hd = aoa[hi].map(c => String(c).trim()), col = re => hd.findIndex(h => re.test(h));
     const cS = col(yc ? ycId : /sku/i), cL = col(/貨架|儲位|位置/), cW = col(/倉庫/), cC = col(/客戶/), cN = col(yc ? /^(商品|物品)名稱$/ : /商品名稱|品名/);
+    // SG 貨架分配檔也可以直接當位置檔（讀「現有貨架」）；已經填了「新貨架」的是要給 SG 的移動檔，不能拿來更新位置表
+    const cNw = hd.findIndex(h => /新貨架/.test(h)); if(cNw >= 0 && aoa.slice(hi + 1).some(r => String(r[cNw] || '').trim())) throw new Error('這份是要匯入 SG 的移動檔（「新貨架」有填）。請先匯入 SG，再從 SG 重新匯出後上傳');
     if(cL < 0) throw new Error('找不到貨架欄（表頭要有「貨架」「儲位」或「位置」）');
     let who = null;
     if(yc && cC < 0){
@@ -2631,7 +2723,9 @@ async function uploadLocFile(file){
     if(!gs.size) throw new Error('檔案裡沒有可以上傳的資料' + (denied.size ? `（你的帳號沒有：${[...denied].join('、')}）` : ''));
     const byWh = new Map(); gs.forEach(g => { const a = byWh.get(g.wh) || []; a.push(g); byWh.set(g.wh, a); });
     const sum = [...byWh].map(([w, a]) => `${w}：${a.length} 個客戶、${fmtN(a.reduce((n, g) => n + [...g.m.values()].filter(v => v.length).length, 0))} 個有位置的 SKU`).join('\n');
-    if(!confirm(`${who ? `客戶：${who.client}\n${who.odd ? '⚠️ 編號跟這家現在的商品一個都對不到，可能選錯客戶\n' : ''}${who.note ? who.note + '\n' : ''}\n` : ''}將更新\n${sum}\n\n檔案裡有的客戶整份換新，沒出現的客戶不變。${skipped ? `\n（${fmtN(skipped)} 列貨架空白，當作沒有位置）` : ''}${denied.size ? `\n（略過你沒有權限的倉庫：${[...denied].join('、')}）` : ''}\n確定上傳？`)){ msg(''); return; }
+    // 只匯出幾個商品就上傳，會把整家的位置表換成那幾個 → 少一半以上先提醒
+    const less = [...gs.values()].filter(g => g.wh === me.wh).map(g => { const o = S.loc.groups.find(x => x.client === g.client); return [g.client, (o && o.count) || 0, [...g.m.values()].filter(v => v.length).length]; }).filter(([, a, b]) => a >= 5 && b * 2 < a);
+    if(!confirm(`${part ? '⚠️ SG 資料多時會拆成好幾份，這看起來只是其中一份。\n同一家客戶可能分在別份，請取消，改選整個 zip，或把每一份一起選。\n\n' : ''}${less.length ? `⚠️ 位置會少很多，這份檔案可能沒有匯出全部商品：\n${less.map(([c, a, b]) => `${c}：現在 ${fmtN(a)} 個 → 剩 ${fmtN(b)} 個`).join('\n')}\n\n` : ''}${who ? `客戶：${who.client}\n${who.odd ? '⚠️ 編號跟這家現在的商品一個都對不到，可能選錯客戶\n' : ''}${who.note ? who.note + '\n' : ''}\n` : ''}將更新\n${sum}\n\n檔案裡有的客戶整份換新，沒出現的客戶不變。${skipped ? `\n（${fmtN(skipped)} 列貨架空白，當作沒有位置）` : ''}${denied.size ? `\n（略過你沒有權限的倉庫：${[...denied].join('、')}）` : ''}\n確定上傳？`)){ msg(''); return; }
     const now = Date.now(), bad = []; let done = 0;
     // noLoc：SG 有這個 SKU、但還沒有貨架（新品）；names：品名（檔案有品名欄才有）。order-batcher 發布播種時用來檢查 SKU 是否正確
     // 一家失敗不影響其他家，最後一起列出來
@@ -2644,8 +2738,9 @@ async function uploadLocFile(file){
     // 自動結案：上傳的新位置已經跟現場修正一樣，代表 SG 改好了
     let auto = 0;
     for(const [w, a] of byWh){
-      const nl = new Map(); a.filter(g => !g.failed).forEach(g => g.m.forEach((v, k) => { if(v.length) nl.set(k, v.join('、')); }));
-      const fs = (await api.listFixes(w)).filter(f => f.status === 'open' && nl.get(f.sku) === f.newLoc);
+      // 現場寫 D613、SG 是「甲店D613」也算同一個位置（v2026-12-31-8）
+      const hitFix = f => a.some(g => { const v = !g.failed && (!f.client || f.client === g.client) && g.m.get(f.sku); if(!v || !v.length) return false; const j = v.join('、'); return j === f.newLoc || [rackCfg(g.client).pre, ''].some(p => j === sgLoc(f.newLoc, p)); });
+      const fs = (await api.listFixes(w)).filter(f => f.status === 'open' && hitFix(f));
       for(const f of fs){ await api.updateFix(f.id, {status: 'fixed', fixedBy: yc ? '畇成' : 'SG', fixedByName: `${yc ? '畇成' : 'SG'} 位置檔已更新`, fixedAt: now}); auto++; }
     }
     msg(`${bad.length ? `⚠️ ${gs.size - bad.length} 家已上傳，${bad.length} 家失敗（位置沒有更新，其他家不受影響）：${bad.join('；')}。` : `✅ 已上傳 ${gs.size} 個客戶。`}${auto ? `${auto} 筆現場修正${yc ? '畇成' : ' SG '}已改好，自動結案。` : ''}`); toast(bad.length ? `${bad.length} 家上傳失敗` : '位置表已更新');
@@ -3826,7 +3921,7 @@ api.onAuth(async (user, err) => {
     me = {email: (user.email || '').toLowerCase(), name: pf.name, warehouses: pf.warehouses || [], admin: !!pf.admin, viewer: !!pf.viewer, wh: ''};
   }catch(e){ renderLogin('讀取權限失敗：' + e.message); return; }
   if(me.viewer){ me.locMgr = false; me.locAdmins = []; }
-  else try{ const st = await api.getSettings(); me.locMgr = me.admin || (st.locAdmins || []).map(x => String(x).toLowerCase()).includes(me.email); me.locAdmins = st.locAdmins || []; }
+  else try{ const st = await api.getSettings(); me.locMgr = me.admin || (st.locAdmins || []).map(x => String(x).toLowerCase()).includes(me.email); me.locAdmins = st.locAdmins || []; me.sgRack = st.sgRack || {}; }
   catch(e){ me.locMgr = me.admin; me.locAdmins = []; }
   me.packReg = me.admin; me.packRegs = [];
   if(!me.viewer) try{ const ps = await api.getPackSettings(); me.packRegs = (ps.registrars || []).map(x => String(x).toLowerCase()); me.packReg = me.admin || me.packRegs.includes(me.email); me.cleaners = (ps.cleaners || []).map(x => String(x).toLowerCase()); }catch(e){}

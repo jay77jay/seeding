@@ -41,8 +41,8 @@ const mk = (n, aoa, ext = 'xlsx') => { const wb = XLSX.utils.book_new(), p = pat
   const srt = a => page.evaluate(a => sortByLoc(a.map((l, i) => { S.loc.base.set('z' + i, l); return {sku: 'z' + i, name: 'n' + (99 - i)}; })).map(p => p.loc), a);
   const o1 = await srt(['報4', '報212', '報21', '報3', '報123', '報22', '報111', '']);
   ok('報字頭照架→層→格排', o1.join() === '報111,報123,報21,報212,報22,報3,報4,', o1.join());
-  const o2 = await srt(['馥芙區', '報11', 'C435下', 'A1021', 'C435上', 'A142', '馥芙C328', 'B2走道']);
-  ok('原本的字母編號與區域排序不變', o2.join() === 'A142,A1021,B2走道,馥芙C328,C435上,C435下,報11,馥芙區', o2.join());
+  const o2 = await srt(['甲店區', '報11', 'C435下', 'A1021', 'C435上', 'A142', '甲店C328', 'B2走道']);
+  ok('原本的字母編號與區域排序不變', o2.join() === 'A142,A1021,B2走道,甲店C328,C435上,C435下,報11,甲店區', o2.join());
   if(process.argv[2]){
     await up(process.argv[2]); await page.selectOption('#lcSel', '#other'); await page.fill('#lcTxt', '真檔'); await page.click('#lcGo'); await page.waitForFunction(() => S.loc.byClient.has('真檔'));
     console.log('   真檔：', await page.evaluate(() => { const d = [...__demo.locDocs.values()].filter(x => x.client === '真檔'); return JSON.stringify(d.map(x => ({有位置: (x.skus || []).length, 沒位置: (x.noLoc || []).length}))); }), dlg.replace(/\n/g, ' / '));
