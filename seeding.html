@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#1c2630">
+<meta name="theme-color" content="#0F3D33">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -15,37 +15,60 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
 <style>
-:root{--ink:#1c2630;--steel:#3b5670;--soft:#dfe6ec;--paper:#f3f5f7;--card:#fff;--line:#c8d1d9;--tape:#f2c230;--tape-ink:#231c00;
-  --ok:#2f7d4f;--ok-bg:#dff2e6;--warn:#b0421c;--warn-bg:#fbeee8;--pri:#c26a00;--pri-bg:#fff1d6;--mute:#5b6b79}
+:root{--ink:#1c2b24;--steel:#3b5670;--soft:#e1e8e4;--paper:#f4f6f4;--card:#fff;--line:#d8e0da;--main:#0f6e56;--head:#0f3d33;--tape:#f2c230;--tape-ink:#231c00;
+  --ok:#2f7d4f;--ok-bg:#dff2e6;--warn:#b0421c;--warn-bg:#fbeee8;--pri:#c26a00;--pri-bg:#fff1d6;--mute:#5a6b62}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0}
 [hidden]{display:none!important}
 body{background:var(--paper);color:var(--ink);font:16px/1.5 "Noto Sans TC","Microsoft JhengHei","PingFang TC",sans-serif;padding-bottom:env(safe-area-inset-bottom)}
 button,input{font:inherit;color:inherit}
-header{position:sticky;top:0;z-index:20;background:var(--ink);color:#fff;display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:5px solid transparent;
-  border-image:repeating-linear-gradient(-45deg,var(--tape) 0 12px,var(--ink) 12px 24px) 5}
-header h1{margin:0;font-size:17px;font-weight:900;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-header button{background:transparent;border:1px solid #5f7488;color:#fff;border-radius:8px;padding:5px 10px;font-size:14px;cursor:pointer}
+header{position:sticky;top:0;z-index:20;background:var(--head);color:#fff;display:flex;align-items:center;gap:8px;min-height:56px;padding:6px 12px}
+header h1{margin:0;font-size:20px;font-weight:900;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header button{background:transparent;border:1px solid #7fa396;color:#fff;border-radius:12px;min-height:44px;padding:5px 12px;font-size:14px;cursor:pointer}
 #ver{font-size:11px;opacity:.6}
-main{max-width:720px;margin:0 auto;padding:12px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:10px}
-.btn{display:block;width:100%;border:0;border-radius:10px;padding:14px;font-weight:700;font-size:17px;cursor:pointer;background:var(--tape);color:var(--tape-ink);text-align:center}
+main{max-width:720px;margin:0 auto;padding:12px 16px 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px}
+.btn{display:block;width:100%;min-height:52px;border:0;border-radius:12px;padding:12px 14px;font-weight:700;font-size:17px;cursor:pointer;background:var(--main);color:#fff;text-align:center}
 .btn.sec{background:var(--steel);color:#fff}
 .btn.ghost{background:#fff;border:1px solid var(--line);color:var(--ink)}
 .btn.danger{background:var(--warn);color:#fff}
-.btn.small{display:inline-block;width:auto;padding:7px 12px;font-size:14px}
-.muted{color:var(--mute);font-size:13px}
+.btn.danger.line{background:#fff;border:2px solid var(--warn);color:var(--warn)}
+.btn.small{display:inline-block;width:auto;min-height:44px;padding:7px 12px;font-size:14px}
+.btn:active:not(:disabled){filter:brightness(.9);transform:scale(.98)}
+.btn:disabled{background:#e3e8e4;color:#5f6b63}
+.muted{color:var(--mute);font-size:14px}
+/* 說明收成一行，點開看全文（2027-01 介面美化） */
+.tip{margin:0 0 8px;color:var(--mute);font-size:14px}
+.tip>summary{display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer;list-style:none}
+.tip>summary::-webkit-details-marker{display:none}
+.tip>summary .x{flex:1;min-width:0}
+.tip>summary u{flex:none;color:var(--main);font-weight:700;text-underline-offset:3px}
+.tip>p{margin:0 0 8px}
+.lg{display:flex;flex-wrap:wrap;gap:2px 8px;font-size:13px;color:var(--ink)}
+.lg span{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
+.lg i{width:11px;height:11px;border-radius:3px;border:1px solid transparent}
+.tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.tools>button,.tools .bell{min-height:64px;margin:0;font-size:15px;line-height:1.3;padding:8px 10px;border-radius:12px}
+.tools>:only-child,.tools>.bell,.tools>.bell~:last-child:nth-child(even){grid-column:1/-1}
+.tools .bell{padding:10px 14px}
+.tools:has(>.bell):has(>:nth-child(4):last-child){grid-template-columns:repeat(3,minmax(0,1fr))}.tools:has(>.bell):has(>:nth-child(4):last-child)>.btn{grid-column:auto;font-size:14px;padding:8px 6px;text-wrap:balance}
+.whs .btn{min-height:72px;font-size:22px;margin-bottom:4px}
+.ownbar{position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--paper);border-top:1px solid var(--line);padding:10px 16px calc(10px + env(safe-area-inset-bottom))}
+.ownbar .btn{max-width:688px;min-height:56px;margin:0 auto;font-size:18px}
+main:has(.ownbar){padding-bottom:calc(96px + env(safe-area-inset-bottom))}
+body:has(.ownbar) .toast{bottom:96px}
+body.gdPad .ownbar,body.gdMin .ownbar{position:static;border:0;padding:0 0 10px}
 .row{display:flex;gap:8px;align-items:center}
 .row>*{flex:1}
 .list{display:flex;flex-direction:column;gap:8px}
-.item{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;cursor:pointer;display:flex;align-items:center;gap:12px}
+.item{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px;cursor:pointer;display:flex;align-items:center;gap:12px}
 .item:active{background:var(--soft)}
 .item .main{flex:1;min-width:0}
-.item .t{font-weight:700;font-size:17px;overflow-wrap:anywhere}
-.item .s{font-size:13px;color:var(--mute)}
+.item .t{font-weight:700;font-size:18px;overflow-wrap:anywhere}
+.item .s{font-size:14px;color:var(--mute)}
 .item.done{opacity:.55}
 .item.done .t::after{content:' ✓';color:var(--ok)}
-.pill{display:inline-block;border-radius:10px;padding:0 8px;font-size:12px;font-weight:700;background:var(--soft);color:var(--steel)}
+.pill{display:inline-block;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:700;background:var(--soft);color:var(--steel)}
 .pill.ok{background:var(--ok-bg);color:var(--ok)}
 .pill.warn{background:var(--warn-bg);color:var(--warn)}
 .pill.wait{background:var(--steel);color:#fff}
@@ -57,7 +80,7 @@ main{max-width:720px;margin:0 auto;padding:12px}
 .stages .n{color:var(--mute);font-variant-numeric:tabular-nums;text-align:right}
 .loc{color:var(--steel);font-weight:700;font-size:15px}
 .sticky .loc{font-size:22px}
-.locbtn{border:1px solid var(--line);background:#fff;border-radius:6px;font-size:12px;padding:2px 8px;margin-left:6px;color:var(--steel);cursor:pointer;vertical-align:middle}
+.locbtn{flex:none;min-width:72px;min-height:44px;border:1px solid #a9b8af;background:#fff;border-radius:12px;font-size:14px;padding:4px 8px;margin-left:4px;color:var(--steel);cursor:pointer;vertical-align:middle}
 table.lt{width:100%;border-collapse:collapse;font-size:13px}
 table.lt td,table.lt th{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left;vertical-align:top}
 details.grp{margin:10px 0}
@@ -68,18 +91,18 @@ details.grp[open]>summary::before{content:'▾ ';}
 .big-now{font-size:15px;margin-top:8px}
 .more{flex:none;width:40px;height:36px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:20px;font-weight:900;line-height:1;cursor:pointer;color:var(--steel)}
 .seg{display:flex;background:var(--soft);border-radius:10px;padding:3px;margin-bottom:10px}
-.seg button{flex:1;border:0;background:transparent;border-radius:8px;padding:8px;font-weight:700;font-size:15px;cursor:pointer;color:var(--steel)}
+.seg button{flex:1;min-height:44px;border:0;background:transparent;border-radius:10px;padding:8px;font-weight:700;font-size:15px;cursor:pointer;color:var(--steel)}
 .seg.four button{flex:1 1 auto;padding:8px 4px;font-size:14px;white-space:nowrap}
 .seg button.on{background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.15)}
 .big{font-size:26px;font-weight:900;line-height:1.25;overflow-wrap:anywhere}
-.sticky{position:sticky;top:52px;z-index:10;background:var(--paper);padding:6px 0 8px}
+.sticky{position:sticky;top:56px;z-index:10;background:var(--paper);padding:6px 0 8px}
 /* 層架圖：一面 5 層 × 5 格，從上層左邊開始編號 */
 .face{margin-bottom:12px}
 .face h3{margin:0 0 4px;font-size:14px;color:var(--steel)}
 .grid{display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
-.cell{position:relative;aspect-ratio:1/1;border-radius:8px;border:2px solid var(--line);background:#e9edf1;color:#9aa7b3;display:flex;flex-direction:column;align-items:center;justify-content:center;
+.cell{position:relative;aspect-ratio:1/1;border-radius:12px;border:2px solid var(--line);background:#e9edf1;color:#9aa7b3;display:flex;flex-direction:column;align-items:center;justify-content:center;
   font-weight:700;user-select:none;cursor:default;min-height:52px}
-.cell .no{position:absolute;top:2px;left:5px;font-size:11px}
+.cell .no{position:absolute;top:2px;left:6px;font-size:13px}
 .cell .q{font-size:24px;line-height:1}
 .cell.need{background:var(--tape);border-color:#c99a00;color:var(--tape-ink);cursor:pointer;box-shadow:0 2px 0 #c99a00}
 .cell.need .no{color:var(--tape-ink)}
@@ -89,9 +112,11 @@ details.grp[open]>summary::before{content:'▾ ';}
 .cell .tag{font-size:10px;line-height:1}
 .cell.empty{background:#f6f7f8;border-style:dashed}
 .lines{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
-.lines li{display:flex;align-items:center;gap:12px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px;cursor:pointer;font-size:18px}
+.lines li{display:flex;align-items:center;gap:12px;background:#fff;border:1px solid var(--line);border-radius:16px;padding:12px;cursor:pointer;font-size:18px}
 .lines li .q{font-size:24px;font-weight:900;min-width:52px;text-align:right}
-.lines li .n{flex:1;overflow-wrap:anywhere}
+.lines li .qb{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+.lines li .qb .q{line-height:1.2}
+.lines li .n{flex:1;min-width:0;line-height:1.35;overflow-wrap:anywhere}
 .lines li .ck{width:30px;height:30px;border-radius:50%;border:2px solid var(--line);flex:none;display:flex;align-items:center;justify-content:center;font-weight:900}
 .lines li.put{background:var(--ok-bg);border-color:var(--ok)}
 .lines li.put .ck{background:var(--ok);border-color:var(--ok);color:#fff}
@@ -122,7 +147,8 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
 #net{position:fixed;top:0;left:0;right:0;z-index:80;background:#b45309;color:#fff;text-align:center;font-size:13px;padding:3px}
 .cell.issue{background:var(--warn);border-color:var(--warn);color:#fff;cursor:pointer}
 .cell.issue .no{color:#fff}
-.cell.todo{background:#fff;border-color:var(--line);color:var(--mute);cursor:pointer}
+.cell.todo{background:#eef2f0;border-color:#b9c6be;color:#40534a;cursor:pointer}
+.cell.todo .tag{font-size:13px}
 .cell.hold{background:#e6e9ee;border-color:#8a94a3;color:#4a5361;cursor:pointer}
 .cell.prob{background:#111;border-color:#111;color:#fff;cursor:pointer}
 .cell.prob .no,.cell.prob .shp,.cell.prob .tag{color:#fff}
@@ -150,12 +176,10 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
 .blist li .nm{flex:1;min-width:0;overflow-wrap:anywhere}
 .blist li.nt{background:#fff8d6;border:2px solid var(--tape)}
 .blist li.cpd{opacity:.55}
-#bxSeal:disabled,#bxSave:disabled{opacity:.4}
 .bxn{position:absolute;right:2px;bottom:2px;font-size:10px;font-weight:900;line-height:1.4;border-radius:4px;padding:0 4px;color:#fff;background:var(--steel)}
 .bxn.b1{background:var(--pri)}
 .item.mixbox{border:2px dashed var(--pri)}
 .fbx{display:inline-block;background:var(--steel);color:#fff;border-radius:8px;padding:2px 10px;font-size:18px}
-#scGo:disabled{opacity:.4}
 .blist li.bxd{background:var(--steel);border-color:var(--steel);color:#fff;font-weight:900;cursor:default;padding:6px 12px}
 .blist li .cpw{font-size:13px;color:var(--ok);font-weight:700}
 .cpl{display:flex;gap:8px;align-items:center;font-size:15px;padding:4px 0;border-top:1px dashed var(--line)}
@@ -180,7 +204,7 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
 .cell .shp{position:absolute;top:2px;right:4px;font-size:10px;font-weight:900;color:var(--steel);background:#fff;border-radius:4px;padding:0 3px;line-height:1.4}
 .shipbig{display:inline-block;background:var(--ink);color:#fff;border-radius:6px;padding:0 8px;font-weight:900}
 /* v2026-12-30-5 照情況帶路 */
-#gdBtn{flex:none;background:var(--tape);border-color:var(--tape);color:var(--tape-ink);font-weight:700;white-space:nowrap}
+#gdBtn{flex:none;font-weight:700;white-space:nowrap}
 #backBtn,#flagBtn{flex:none;white-space:nowrap}
 @media (max-width:520px){header:has(#backBtn:not([hidden])) #ver{display:none}}
 #gdBar{position:fixed;left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));max-width:704px;margin:0 auto;background:#fff;border:3px solid var(--steel);border-radius:14px;box-shadow:0 6px 24px rgba(0,0,0,.35);padding:10px 12px;z-index:40;font-size:16px;line-height:1.55}
@@ -189,7 +213,6 @@ input.search{width:100%;padding:12px;border:1px solid var(--line);border-radius:
 #gdBar .go{background:#fff8d6;border:2px solid var(--tape);border-radius:8px;padding:4px 10px;margin:4px 0;font-weight:700}
 #gdBar .r{display:flex;gap:8px;margin-top:8px}
 #gdBar .r .btn{flex:1;padding:10px 6px;font-size:16px}
-#gdBar .r .btn:disabled{opacity:.4}
 #gdBar .mini{flex:none;border:1px solid var(--line);background:#fff;border-radius:8px;min-width:44px;min-height:40px;padding:0 10px;font-size:14px;cursor:pointer}
 .gdOn{outline:4px solid #e0a800!important;outline-offset:2px;scroll-margin:190px 0 240px}
 body.gdPad main{padding-bottom:270px}
@@ -273,7 +296,7 @@ body.gdMin main{padding-bottom:90px}
    v2026-12-31-2 裝箱（現場領取每 N 單一箱）：任務 boxing、boxSeal，見「裝箱」段落。
    v2026-12-31-3 剩餘批次改散單播種（一面 25 籃＝一箱）：批次 moved、波次 scatter／ready，見「剩餘批次改散單播種」段落。
    ?demo=1 用假資料，不連 Firestore（測試畫面用）。 */
-const SEED_VERSION = '2026-12-31-9';
+const SEED_VERSION = '2027-01-02-2';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -1113,9 +1136,9 @@ function renderTasks(app){
     <div class="card row"><div><div class="muted">${esc(me.name)}（${esc(me.email)}）</div>
       <div style="font-size:17px">📍 <b>${me.wh ? esc(me.wh) : '未選倉庫'}</b>${me.warehouses.length > 1 ? ' <button class="btn ghost small" id="swWh" style="display:inline-block;width:auto;padding:2px 10px;font-size:13px">切換</button>' : ''}</div></div>
       <button class="btn ghost small" id="logout" style="flex:none">登出</button></div>
-    ${pushBell()}
-    ${me.packReg ? `<button class="btn ghost" id="packsBtn" style="margin-bottom:10px">📋 包材待登記</button><button class="btn ghost" id="repBtn" style="margin-bottom:10px">📊 今日回報（試算）</button>` : ''}
-    ${me.locMgr && me.wh ? `<button class="btn ghost" id="locMgr" style="margin-bottom:10px">📦 ${esc(me.wh)}商品位置管理${S.loc.wh === me.wh && S.loc.fix.size ? `（${S.loc.fix.size} 筆待修正）` : ''}</button>` : ''}
+    <div class="tools">${pushBell()}
+    ${me.packReg ? `<button class="btn ghost" id="packsBtn">📋 包材待登記</button><button class="btn ghost" id="repBtn">📊 今日回報（試算）</button>` : ''}
+    ${me.locMgr && me.wh ? `<button class="btn ghost" id="locMgr">📦 商品位置管理${S.loc.wh === me.wh && S.loc.fix.size ? `（${S.loc.fix.size} 筆待修正）` : ''}</button>` : ''}</div>
     ${nBig ? `<div class="seg"><button data-lt="daily" class="${tab === 'daily' ? 'on' : ''}">日常出貨（${open.length - nBig}）</button><button data-lt="big" class="${tab === 'big' ? 'on' : ''}">大型專案（${nBig}）</button></div>` : ''}
     <div class="list">${list.map(t => { const asg = (t.assignees || []).includes(me.email), ships = taskShips(t, []);
       return `
@@ -1169,7 +1192,7 @@ function applyRemoteWh(w){
 }
 function chooseWh(next){
   S.view = 'login'; setHeader('選擇倉庫', false);
-  $('#app').innerHTML = `<div class="card"><b style="font-size:18px">今天在哪個倉？</b><p class="muted" style="margin:4px 0 10px">只會顯示這個倉的播種任務，之後可以在任務清單上方切換。</p>
+  $('#app').innerHTML = `<div class="card whs" style="margin-top:8vh"><b style="font-size:22px">今天在哪個倉？</b><p class="muted" style="margin:4px 0 14px;font-size:15px">只會顯示這個倉的播種任務，之後可以在任務清單上方切換。</p>
     <div class="list">${me.warehouses.map(w => `<button class="btn ${w === me.wh ? '' : 'ghost'}" data-wh="${esc(w)}">${esc(w)}</button>`).join('')}</div></div>`;
   $('#app').querySelectorAll('[data-wh]').forEach(b => b.onclick = () => { setWh(b.dataset.wh); next(); });
 }
@@ -2199,6 +2222,10 @@ function openRound(rid){
   if(!S.rounds.some(x => x.id === rid)) return;
   S.rid = rid; S.view = 'round'; render(); window.scrollTo(0, 0);
 }
+// 說明收成一行；展開狀態記著，打勾重畫後不會自己收起來
+const tipOpen = {};
+const tip = (k, short, full) => `<details class="tip" ${tipOpen[k] ? 'open' : ''} ontoggle="tipOpen['${k}'] = this.open"><summary><span class="x">${short}</span><u>說明</u></summary><p>${full}</p></details>`;
+const CHECK_LEGEND = `<span class="lg">${[['待檢', '#eef2f0;border:2px solid #40534a'], ['一半', 'var(--tape)'], ['可包裝', 'var(--ok)'], ['問題', 'var(--warn)'], ['保留', '#8a94a3'], ['不齊', '#111']].map(([t, c]) => `<span><i style="background:${c}"></i>${t}</span>`).join('')}</span>`;
 function roundHead(r){
   const s = roundStat(r), c = checkStat(r), pk = pickStat(r), ppl = activePeople(r);
   return `
@@ -2218,10 +2245,10 @@ function renderRound(app, r){
     const less = p => [p.pri && `優先 ${p.pri}`, p.cancel && `取消 ${p.cancel}`, p.placed && `已配籃 ${p.placed}`].filter(Boolean);
     body = (pk.done ? '<div class="banner ok">這一波的商品都撿齊了 👍 切到「播種・商品」開始配。</div>' : '')
       + (r.ready ? `<div class="banner note" id="scReady" style="margin:0 0 10px">這些貨已經撿好，不用重撿：${r.ready.map(x => `批次 ${esc(x.code)}（${x.n} 單${x.place ? `，放在 ${esc(x.place)}` : ''}）`).join('、')}。先從那裡拿，再去架上拿不夠的。</div>` : '')
-      + `<p class="muted" style="margin:0 0 8px">先把這一波要的商品撿齊：撿齊一種就點一下打勾，大家都看得到。右邊數字是<b>還要撿的件數</b>，已扣掉優先、取消的訂單和已經放進籃子的。數量不夠的話照撿，配完到「檢查」回報缺件。</p>`
+      + tip('pick', '撿齊一種點一下，右邊是要撿的件數', '撿齊打勾後大家都看得到。右邊數字是<b>還要撿的件數</b>，已扣掉優先、取消的訂單和已經放進籃子的。數量不夠的話照撿，配完到「檢查」回報缺件。')
       + `<ul class="lines">${ps.map((p, i) => { const pd = pickedOf(r, p.key), ls = less(p);
         if(!p.need) return `<li class="put" style="opacity:.5;cursor:default"><span class="ck">－</span><span class="n">${esc(p.name)}<br><span class="muted">不用撿：共 ${p.all}，${esc(ls.join('、'))}</span></span><span class="q">0</span></li>`;
-        return `<li class="${pd ? 'put' : ''}" data-pi="${i}"><span class="ck">${pd ? '✓' : ''}</span><span class="n">${p.loc ? `<span class="loc">📍 ${esc(p.loc)}</span>${p.locFixed ? ' <span class="pill warn">現場修正</span>' : ''}<br>` : newTag(p) ? newTag(p) + '<br>' : ''}${esc(p.name)}<br><span class="muted">${p.sku ? esc(p.sku) + '・' : ''}${p.baskets} 籃${ls.length ? `・共 ${p.all}，扣${esc(ls.join('、'))}` : ''}${pd ? `・${esc(pd.byName || pd.by)} ${fmtTime(pd.at)}` : ''}</span>${p.sku && !locHidden() ? `<button class="locbtn" data-lf="${i}">${p.loc ? '位置不對' : '填位置'}</button>` : ''}</span><span class="q">${p.need}</span></li>`; }).join('')}</ul>`;
+        return `<li class="${pd ? 'put' : ''}" data-pi="${i}"><span class="ck">${pd ? '✓' : ''}</span><span class="n">${p.loc ? `<span class="loc">📍 ${esc(p.loc)}</span>${p.locFixed ? ' <span class="pill warn">現場修正</span>' : ''}<br>` : newTag(p) ? newTag(p) + '<br>' : ''}${esc(p.name)}<br><span class="muted">${p.sku ? esc(p.sku) + '・' : ''}${p.baskets} 籃${ls.length ? `・共 ${p.all}，扣${esc(ls.join('、'))}` : ''}${pd ? `・${esc(pd.byName || pd.by)} ${fmtTime(pd.at)}` : ''}</span></span><span class="qb"><span class="q">${p.need}</span>${p.sku && !locHidden() ? `<button class="locbtn" data-lf="${i}">${p.loc ? '位置不對' : '填位置'}</button>` : ''}</span></li>`; }).join('')}</ul>`;
     app.innerHTML = roundHead(r) + body;
     app.querySelectorAll('[data-m]').forEach(b => b.onclick = () => { S.mode = b.dataset.m; render(); });
     app.querySelectorAll('[data-lf]').forEach(b => b.onclick = e => { e.stopPropagation(); fixSheet(ps[Number(b.dataset.lf)]); });
@@ -2233,7 +2260,7 @@ function renderRound(app, r){
   }
   if(S.mode === 'item'){
     body = (s.done ? '<div class="banner ok">這一波播種全部放完了 👍 託運單照籃號順序放進籃子，再切到「檢查」核對。</div>' : '')
-      + `<p class="muted" style="margin:0 0 8px">一人負責一種商品：點進商品按「開始播種」再放，會記開始時間；最後一格放完自動記結束。</p>`
+      + tip('item', '一人負責一種，點進去按「開始播種」', '按「開始播種」再放，會記開始時間；最後一格放完自動記結束。')
       + `<div class="list">${productsOf(r).map(p => { const ow = ownerOf(r, p.key), pt = prodTime(r, p);
         return `<div class="item ${p.put === p.total ? 'done' : ''}" data-k="${esc(p.key)}"><div class="main"><div class="t">${esc(p.name)}</div>
         <div class="s">${itemSub(p) ? itemSub(p) + '・' : ''}${p.total} 籃・共 ${p.units} 件・已放 ${p.put}</div>
@@ -2259,7 +2286,7 @@ function renderRound(app, r){
           return `<div class="item" data-cs="${o.slot}" style="margin-top:6px"><div class="main"><div class="t">${o.slot} 號籃${nmD(o.name)}</div><div class="s">${esc(ISSUE[x.type] || x.type)}${x.note ? '：' + esc(x.note) : ''}・${esc(x.byName || x.by)} ${fmtTime(x.at)}</div></div></div>`; }).join('')}</div>` : '')
       + (solvedX.length ? `<div class="card"><b>保留／例外放行／確定取消</b>${solvedX.map(o => { const v = solvedOf(r, o.slot);
           return `<div class="item" data-cs="${o.slot}" style="margin-top:6px"><div class="main"><div class="t">${o.slot} 號籃${nmD(o.name)} <span class="pill ${v.outcome === 'pass' ? 'ok' : v.outcome === 'void' ? 'warn' : ''}">${esc(OUTCOME[v.outcome])}</span></div><div class="s">${esc(v.note || '')}・${esc(v.byName || v.by)} ${fmtTime(v.at)}</div></div></div>`; }).join('')}</div>` : '')
-      + `<p class="muted" style="margin:0 0 8px">灰色＝還沒檢查、黃色＝檢查到一半、綠色＝可包裝、紅色＝有問題、深灰＝保留不出貨、黑色＝資料不齊（包好先不要寄）。點籃子開始核對。</p>`
+      + tip('check', CHECK_LEGEND, '點籃子開始核對。灰色＝還沒檢查、黃色＝檢查到一半、綠色＝可包裝、紅色＝有問題、深灰＝保留不出貨、黑色＝資料不齊（包好先不要寄）。')
       + gridHtml(r, slot => {
         const o = r.orders.find(x => x.slot === slot); if(!o) return {cls:'empty', q:''};
         const b = basketCheck(r, o);
@@ -2313,8 +2340,9 @@ function renderItem(app, r){
       <div class="muted">${p.sku ? esc(p.sku) + '・' : ''}共 ${p.units} 件・${left ? `還有 <b>${left}</b> 籃要放` : '這個商品放完了'}</div>
       <div class="row" style="margin-top:6px"><span class="muted" id="ptime">${pt.done && pt.segs.length ? '⏱ ' + pt.segs.map(s => esc(segTxt(s, true))).join('<br>⏱ ')
           : ow ? `👤 ${esc(mine ? '我' : ow.name)}・${hhmm(ow.at)} 開始播種` : pt.segs.length ? '⏱ ' + pt.segs.map(s => esc(segTxt(s, false))).join('<br>⏱ ') : '還沒開始，放之前先按「開始播種」'}</span>
-        ${pt.done || !left ? '' : `<button class="btn ${mine ? 'ghost' : ''} small" id="own" style="flex:none">${mine ? (p.put ? '換別人放' : '取消開始') : ow ? '換我放' : '開始播種'}</button>`}</div></div>
-    <p class="muted" style="margin:0 0 8px">黃色格子＝要放，格子上的數字是件數；放好點一下變綠色，點錯再點一下取消。</p>
+        ${pt.done || !left || !mine ? '' : `<button class="btn ghost small" id="own" style="flex:none">${p.put ? '換別人放' : '取消開始'}</button>`}</div></div>
+    ${pt.done || !left || mine ? '' : `<div class="ownbar"><button class="btn" id="own">${ow ? '換我放' : '開始播種'}</button></div>`}
+    ${tip('cell', '黃色格子＝要放，放好點一下', '格子上的數字是件數；放好點一下變綠色，點錯再點一下取消。')}
     ${gridHtml(r, slot => {
       const n = needMap.get(slot); if(!n) return {cls:'', q:''};
       if(isCancel(r, slot)) return {cls:'cancel', q:'取消'};
@@ -2397,13 +2425,12 @@ function renderCheck(app, r){
     + (so === 'pass' ? `<div class="banner ok" style="font-size:16px">例外放行，可以包裝：${esc(sv.note || '')}<br><span style="font-weight:400;font-size:13px">原問題：${esc(ISSUE[issueRaw(r, o.slot).type] || '')}${issueRaw(r, o.slot).note ? '：' + esc(issueRaw(r, o.slot).note) : ''}・處理 ${esc(sv.byName || sv.by)} ${fmtTime(sv.at)}</span></div>` : '')
     + (b.done && !x && !b.pass ? `<div class="banner ok">核對完成，${probOpen(r, o) ? '包好放暫存區，先不要寄' : '可以包裝'}${lastBy ? `（${esc(lastBy.byName || lastBy.by)} ${fmtTime(lastBy.at)}）` : ''}</div>` : '')
     + (b.c ? `<p class="muted" style="margin:0 0 6px">核對人：<b>${esc(checkersOf(r, o).join('、'))}</b></p>` : '')
-    + `<p class="muted" style="margin:0 0 8px">籃子裡的商品對上一項就點一下劃掉，會用你登入的帳號記錄是誰核對的。</p>
-    <ul class="lines">${o.items.map(it => { const ck = (r.checked || {})[pkey(o.slot, it.k)];
+    + tip('basket', '對上一項就點一下劃掉', '會用你登入的帳號記錄是誰核對的。') + `<ul class="lines">${o.items.map(it => { const ck = (r.checked || {})[pkey(o.slot, it.k)];
       const multi = Number(it.qty) > 1;
       return `<li class="${ck ? 'put chk' : multi ? 'many' : ''}" data-k="${it.k}"><span class="ck">${ck ? '✓' : ''}</span><span class="n">${multi && !ck ? `<span class="mtag">${esc(it.qty)} 件・要數</span><br>` : ''}${esc(it.name)}${itemSub(it) ? `<br><span class="muted">${itemSub(it)}</span>` : ''}${it.note ? `<br><span class="inote">※ ${esc(it.note)}</span>` : ''}</span>`
         + (multi ? `<span class="q multi ${ck ? 'ok' : ''}">×<b>${esc(it.qty)}</b>${ck && ck.qty ? `<span class="qby">已數 ${esc(ck.byName || ck.by)}</span>` : ''}</span>` : `<span class="q">×${esc(it.qty)}</span>`) + `</li>`; }).join('')}</ul>
     ` + nav.html
-    + `<div style="margin-top:12px">${x ? '<button class="btn" id="solve">問題已處理（選處理方式）</button>' : so === 'hold' || so === 'pass' || so === 'void' ? `<button class="btn" id="reship">改成照常出貨（回去核對）</button><button class="btn danger" id="issue" style="margin-top:8px">又有新問題</button>` : '<button class="btn danger" id="issue">有問題</button>'}
+    + `<div style="margin-top:12px">${x ? '<button class="btn" id="solve">問題已處理（選處理方式）</button>' : so === 'hold' || so === 'pass' || so === 'void' ? `<button class="btn" id="reship">改成照常出貨（回去核對）</button><button class="btn danger" id="issue" style="margin-top:8px">又有新問題</button>` : '<button class="btn danger line" id="issue" style="margin-top:24px">有問題</button>'}
       ${o.prob && !b.cancel && !me.guest && !me.viewer ? probOpen(r, o) ? '<button class="btn ghost" id="pbOk" style="margin-top:8px">已換新託運單，可以寄了</button>' : `<p class="muted">✓ 資料不齊已處理：${esc(whoOf(probOk(r, o.slot)))} ${fmtTime(probOk(r, o.slot).at)} ${probOk(r, o.slot).all ? '確認廠商已給託運單' : '換了新託運單'} <button class="btn ghost small" id="pbNo">按錯了</button></p>` : ''}</div>`;
   const pbY = $('#pbOk'), pbN = $('#pbNo'); if(pbY) pbY.onclick = () => setProbOk(r, o.slot, o, true); if(pbN) pbN.onclick = () => setProbOk(r, o.slot, o, false);
   const setChecked = (key, on, extra = {}) => {
